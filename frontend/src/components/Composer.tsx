@@ -1,4 +1,4 @@
-import { ArrowUp, Check, FileText, LayoutGrid, Link2, Loader2, Mic, SlidersHorizontal, Square } from 'lucide-react'
+import { ArrowUp, Check, FileText, LayoutGrid, Link2, Loader2, Mic, MicOff, SlidersHorizontal, Square, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { Config, Mode } from '../lib/api'
 import { cn } from '../lib/utils'
@@ -22,6 +22,7 @@ interface ComposerProps {
   documents: string[]
   uploading: string[]
   onFiles: (files: File[]) => void
+  onRemoveDocument?: (name: string) => void
   tall?: boolean
 }
 
@@ -95,6 +96,18 @@ export function Composer(props: ComposerProps) {
               {chip.uploading ? <Loader2 className="size-3.5 animate-spin" /> : <FileText className="size-3.5 text-accent" />}
               <span className="max-w-48 truncate">{chip.name}</span>
               {chip.uploading && <span className="text-faint">indexing…</span>}
+              {!chip.uploading && props.onRemoveDocument && (
+                <button
+                  type="button"
+                  onClick={() => props.onRemoveDocument!(chip.name)}
+                  disabled={props.busy}
+                  className="-mr-1 rounded p-0.5 text-faint transition-colors hover:bg-surface hover:text-fg disabled:opacity-40"
+                  title={`Remove ${chip.name}`}
+                  aria-label={`Remove ${chip.name}`}
+                >
+                  <X className="size-3" />
+                </button>
+              )}
             </span>
           ))}
         </div>
@@ -124,7 +137,7 @@ export function Composer(props: ComposerProps) {
 
       <div className="mt-3 flex items-center">
         <div className="flex items-center gap-1">
-          <button type="button" className={toolButton} onClick={() => fileRef.current?.click()} title="Attach PDF, TXT or MD files">
+          <button type="button" className={toolButton} onClick={() => fileRef.current?.click()} title="Attach PDF, Word, TXT or MD files">
             <Link2 className="size-4 -rotate-45" /> Attach
           </button>
           <input
@@ -192,7 +205,7 @@ export function Composer(props: ComposerProps) {
         </div>
 
         <div className="ml-auto flex items-center gap-2">
-          {SpeechRecognitionImpl && (
+          {SpeechRecognitionImpl ? (
             <button
               type="button"
               onClick={toggleMic}
@@ -206,6 +219,16 @@ export function Composer(props: ComposerProps) {
             >
               <Mic className="size-4" />
             </button>
+          ) : (
+            // Browsers without speech recognition (e.g. Firefox): explain instead of hiding the button.
+            <span
+              tabIndex={0}
+              className="flex size-8 cursor-not-allowed items-center justify-center rounded-full bg-surface-2 text-faint opacity-60"
+              title="Voice typing works in Chrome and Edge"
+              aria-label="Voice typing works in Chrome and Edge"
+            >
+              <MicOff className="size-4" />
+            </span>
           )}
           {busy ? (
             <button

@@ -1,0 +1,13 @@
+.env
+.venv
+.git
+.github
+**/__pycache__
+.pytest_cache
+data
+AINews
+docs
+tests
+evals
+frontend/node_modules
+frontend/dist

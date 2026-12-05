@@ -159,24 +159,14 @@ def test_docs_upload_and_cited_answer(make_client):
     assert client.get(f"/api/chats/{chat['id']}/messages").json()["documents"] == ["notes.txt"]
 
 
-def test_news_review_save_and_discard(make_client):
-    client = make_client(AIMessage("### 2026-12-04\n- draft"), AIMessage("other draft"))
+def test_news_run_saves_summary(make_client):
+    client = make_client(AIMessage("### 2026-12-04\n- summary"))
 
     events = parse_sse(client.post("/api/news/runs", json={"frequency": "daily"}).text)
-    run_id = events[0][1]["run_id"]
-    interrupt = next(d for e, d in events if e == "interrupt")
-    assert interrupt["summary"] == "### 2026-12-04\n- draft"
-    assert client.get("/api/news/daily").json()["markdown"] is None
-
-    saved = client.post(f"/api/news/runs/{run_id}/resume", json={"action": "save", "summary": "edited"}).json()
-    assert saved == {"status": "saved", "frequency": "daily"}
-    assert client.get("/api/news/daily").json()["markdown"] == "# Daily AI News Summary\n\nedited\n"
-
-    events = parse_sse(client.post("/api/news/runs", json={"frequency": "weekly"}).text)
-    run_id = events[0][1]["run_id"]
-    discarded = client.post(f"/api/news/runs/{run_id}/resume", json={"action": "discard"}).json()
-    assert discarded["status"] == "discarded"
-    assert client.get("/api/news/weekly").json()["markdown"] is None
+    assert events[0][0] == "run"
+    assert ("saved", {"frequency": "daily", "location": "AINews/daily_summary.md"}) in events
+    assert not any(e == "interrupt" for e, _ in events)
+    assert client.get("/api/news/daily").json()["markdown"] == "# Daily AI News Summary\n\n### 2026-12-04\n- summary\n"
     assert client.post("/api/news/runs", json={"frequency": "hourly"}).status_code == 400
 
 
@@ -197,3 +187,89 @@ def test_missing_keys_return_clear_error(make_client):
     chat = new_chat(client)
     response = client.post(f"/api/chats/{chat['id']}/messages", json={"content": "hi"})
     assert response.status_code == 400 and "OPENAI_API_KEY" in response.json()["detail"]
+
+
+def test_news_history_endpoints(make_client):
+    client = make_client(AIMessage("first"), AIMessage("second"))
+    client.post("/api/news/runs", json={"frequency": "daily"})
+    history = client.get("/api/news/daily/history").json()
+    assert len(history) == 1
+    entry = client.get(f"/api/news/daily/history/{history[0]['id']}").json()
+    assert entry["markdown"] == "# Daily AI News Summary\n\nfirst\n"
+
+    assert client.get("/api/news/daily/history/..%2F..%2Fapp").status_code == 404  # only dated ids
+    assert client.get("/api/news/daily/history/2000-01-01_000000").status_code == 404
+    assert client.get("/api/news/weekly/history").json() == []
+    assert client.get("/api/news/hourly/history").status_code == 400
+
+
+def test_remove_and_replace_documents(make_client):
+    client = make_client()
+    chat = new_chat(client, mode="docs")
+    upload = lambda name, text: client.post(
+        f"/api/chats/{chat['id']}/documents", files={"files": (name, text, "text/plain")}
+    ).json()
+
+    upload("a.txt", b"Alpha facts.")
+    assert upload("b.txt", b"Beta facts.")["documents"] == ["a.txt", "b.txt"]
+    assert upload("a.txt", b"New alpha facts.")["documents"] == ["b.txt", "a.txt"]  # replaced, not duplicated
+
+    services = client.app.state.services
+    store, _ = services.get_index(chat["id"])
+    sources = sorted(doc.metadata["source"] for doc in store.docstore._dict.values())
+    assert sources == ["a.txt", "b.txt"]  # the old a.txt chunk is gone
+
+    assert client.delete(f"/api/chats/{chat['id']}/documents/a.txt").json() == {"documents": ["b.txt"]}
+    store, _ = services.get_index(chat["id"])
+    assert [doc.metadata["source"] for doc in store.docstore._dict.values()] == ["b.txt"]
+    assert client.delete(f"/api/chats/{chat['id']}/documents/a.txt").status_code == 404
+
+    assert client.delete(f"/api/chats/{chat['id']}/documents/b.txt").json() == {"documents": []}
+    assert services.get_index(chat["id"]) == (None, None)  # nothing left: index removed
+
+
+def test_token_usage_is_recorded(make_client):
+    reply = AIMessage("hello", usage_metadata={"input_tokens": 12, "output_tokens": 5, "total_tokens": 17})
+    news = AIMessage("news", usage_metadata={"input_tokens": 100, "output_tokens": 40, "total_tokens": 140})
+    client = make_client(reply, news)
+    chat = new_chat(client)
+    client.post(f"/api/chats/{chat['id']}/messages", json={"content": "hi"})
+    client.post("/api/news/runs", json={"frequency": "daily"})
+
+    usage = client.get("/api/usage").json()
+    assert usage["today"] == {"requests": 2, "input_tokens": 112, "output_tokens": 45}
+    assert usage["all_time"] == usage["today"]
+    assert {row["name"]: row["input_tokens"] for row in usage["by_kind"]} == {"news": 100, "chat": 12}
+    assert usage["by_model"][0]["name"] == "fake-model"
+
+
+def test_models_the_key_cannot_use_are_hidden(make_client):
+    client = make_client()
+    services = client.app.state.services
+    services.models = ["model-a", "model-b", "model-c"]
+    services.model_lister = lambda: ["model-b", "model-c", "other"]
+    assert client.get("/api/config").json()["models"] == ["model-b", "model-c"]
+
+    chat = new_chat(client)
+    assert chat["model"] == "model-b"  # default is the first usable one
+    # a configured but unusable model falls back to the default; an unknown one is an error
+    assert client.post("/api/chats", json={"mode": "chat", "model": "model-a"}).json()["model"] == "model-b"
+    assert client.post("/api/chats", json={"mode": "chat", "model": "nope"}).status_code == 400
+
+
+def test_model_check_failure_keeps_the_configured_list(make_client):
+    client = make_client()
+    services = client.app.state.services
+
+    def broken():
+        raise ConnectionError("offline")
+
+    services.model_lister = broken
+    assert client.get("/api/config").json()["models"] == ["fake-model"]
+
+
+def test_requests_get_a_request_id(make_client):
+    client = make_client()
+    response = client.get("/api/chats")
+    assert len(response.headers["X-Request-ID"]) == 12
+    assert client.get("/api/chats", headers={"X-Request-ID": "abc123"}).headers["X-Request-ID"] == "abc123"

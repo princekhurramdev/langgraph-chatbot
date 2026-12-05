@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useState } from 'react'
 import { ChatView } from './components/ChatView'
 import { NewsPage } from './components/NewsPage'
+import { UsagePage } from './components/UsagePage'
 import { Sidebar } from './components/Sidebar'
 import { TopBar } from './components/TopBar'
 import { useChat } from './hooks/useChat'
@@ -130,6 +131,16 @@ export default function App() {
     }
   }
 
+  const handleRemoveDocument = async (id: string, name: string) => {
+    try {
+      const result = await api.removeDocument(id, name)
+      chat.setDocuments(result.documents)
+      refreshChats()
+    } catch (error) {
+      chat.pushItem({ role: 'error', content: error instanceof Error ? error.message : String(error) })
+    }
+  }
+
   const handleModeChange = (next: Mode) => {
     if (next === mode) return
     setDraftMode(next)
@@ -159,6 +170,7 @@ export default function App() {
       activeChatId={chatId}
       activeMode={mode}
       newsActive={route.page === 'news'}
+      usageActive={route.page === 'usage'}
       onNewChat={startNewChat}
       onOpenChat={(id) => {
         navigate.chat(id)
@@ -166,6 +178,10 @@ export default function App() {
       }}
       onOpenNews={() => {
         navigate.news()
+        closeOnMobile()
+      }}
+      onOpenUsage={() => {
+        navigate.usage()
         closeOnMobile()
       }}
       onRename={(id, title) => void api.updateChat(id, { title }).then(refreshChats)}
@@ -193,6 +209,8 @@ export default function App() {
       <main className="panel-glow relative m-0 flex min-w-0 flex-1 flex-col overflow-hidden border-line md:my-2 md:mr-2 md:rounded-[22px] md:border">
         {route.page === 'news' ? (
           <NewsPage model={model} sidebarOpen={sidebarOpen} onOpenSidebar={() => setSidebarOpen(true)} />
+        ) : route.page === 'usage' ? (
+          <UsagePage sidebarOpen={sidebarOpen} onOpenSidebar={() => setSidebarOpen(true)} />
         ) : (
           <>
             <TopBar
@@ -224,6 +242,7 @@ export default function App() {
               documents={chat.documents}
               uploading={uploading}
               onFiles={(files) => void handleFiles(files)}
+              onRemoveDocument={chatId ? (name) => void handleRemoveDocument(chatId, name) : undefined}
             />
           </>
         )}

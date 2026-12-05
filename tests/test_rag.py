@@ -59,3 +59,38 @@ def test_chat_with_docs_graph_uses_retriever(make_model, config, store):
 def test_chat_with_docs_requires_index(make_model):
     with pytest.raises(ValueError, match="document index"):
         GraphBuilder(make_model()).setup_graph("Chat with Docs")
+
+
+def _word_file(*paragraphs, table=None):
+    from io import BytesIO
+
+    from docx import Document as WordDocument
+
+    word = WordDocument()
+    for text in paragraphs:
+        word.add_paragraph(text)
+    if table:
+        grid = word.add_table(rows=len(table), cols=len(table[0]))
+        for r, row in enumerate(table):
+            for c, value in enumerate(row):
+                grid.cell(r, c).text = value
+    buffer = BytesIO()
+    word.save(buffer)
+    return buffer.getvalue()
+
+
+def test_docx_paragraphs_and_tables_are_loaded():
+    from src.langgraphagenticai.rag.loader import load_file
+
+    docs = load_file("plan.docx", _word_file("Budget overview", "", "Launch in May", table=[["Item", "Cost"], ["Servers", "$40"]]))
+    assert len(docs) == 1 and docs[0].metadata == {"source": "plan.docx"}
+    assert docs[0].page_content == "Budget overview\nLaunch in May\nItem | Cost\nServers | $40"
+
+
+def test_broken_docx_gives_a_clear_error():
+    import pytest
+
+    from src.langgraphagenticai.rag.loader import load_file
+
+    with pytest.raises(ValueError, match="could not be read"):
+        load_file("broken.docx", b"not a zip file")

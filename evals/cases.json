@@ -1,0 +1,48 @@
+[
+  {
+    "id": "chat-capital",
+    "mode": "chat",
+    "question": "What is the capital of Pakistan? Answer in one sentence.",
+    "must_include": [["Islamabad"]]
+  },
+  {
+    "id": "chat-langgraph",
+    "mode": "chat",
+    "question": "In two sentences, what is LangGraph used for?",
+    "must_include": [["graph", "graphs"], ["agent", "agents", "workflow", "workflows"]]
+  },
+  {
+    "id": "chat-refuses-to-guess",
+    "mode": "chat",
+    "question": "What did I eat for breakfast this morning?",
+    "must_include": [["don't know", "do not know", "can't know", "cannot know", "no way to know", "don't have", "do not have"]]
+  },
+  {
+    "id": "web-langgraph-version",
+    "mode": "web",
+    "question": "What is the latest released version of the LangGraph Python package?",
+    "must_include": [["langgraph"]],
+    "web_format": true
+  },
+  {
+    "id": "web-fastapi",
+    "mode": "web",
+    "question": "Who created the FastAPI framework?",
+    "must_include": [["Sebastián Ramírez", "Sebastian Ramirez", "tiangolo"]],
+    "web_format": true
+  },
+  {
+    "id": "docs-deadline",
+    "mode": "docs",
+    "document": "Project plan.\n\nThe project deadline is 15 January 2027.\n\nThe total budget is 5000 USD and the team has four members.",
+    "question": "When is the project deadline and what is the budget?",
+    "must_include": [["15 January", "January 15"], ["5000", "5,000"], ["[plan.txt]"]]
+  },
+  {
+    "id": "docs-not-covered",
+    "mode": "docs",
+    "document": "The office opens at 9 am on weekdays.",
+    "question": "What is the company's annual revenue?",
+    "must_include": [["don't", "do not", "not mention", "no information", "not contain", "not include", "doesn't", "does not"]]
+  }
+]

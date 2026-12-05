@@ -23,6 +23,7 @@ class FakeChatModel(GenericFakeChatModel):
             message=AIMessageChunk(
                 content=message.content,
                 id=message.id,
+                usage_metadata=getattr(message, "usage_metadata", None),
                 tool_call_chunks=[
                     {"name": call["name"], "args": json.dumps(call["args"]), "id": call["id"], "index": index}
                     for index, call in enumerate(message.tool_calls or [])

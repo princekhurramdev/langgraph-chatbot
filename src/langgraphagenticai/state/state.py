@@ -19,4 +19,4 @@ class NewsState(TypedDict, total=False):
     news_data: list[dict[str, Any]]
     summary: str
     filename: str
-    status: str  # "saved" or "discarded"
+    status: str  # "saved" once the summary is written

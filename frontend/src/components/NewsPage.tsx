@@ -1,9 +1,9 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { CheckCircle2, Loader2, Newspaper, PanelLeftOpen } from 'lucide-react'
-import { useState } from 'react'
+import { CheckCircle2, History, Loader2, Newspaper, PanelLeftOpen } from 'lucide-react'
+import { useEffect, useState } from 'react'
 import { usePersistentState } from '../hooks/usePersistentState'
-import { api, streamSSE } from '../lib/api'
-import { cn } from '../lib/utils'
+import { api, ApiError, streamSSE } from '../lib/api'
+import { cn, formatCountdown } from '../lib/utils'
 import { NewsDigest } from './NewsDigest'
 import { OrbLogo } from './OrbLogo'
 import { IconButton } from './ui'
@@ -20,15 +20,34 @@ export function NewsPage({ model, sidebarOpen, onOpenSidebar }: { model: string;
   const [frequency, setFrequency] = usePersistentState<Frequency>('news-frequency', 'daily')
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' })
   const [notice, setNotice] = useState<{ tone: 'ok' | 'info' | 'error'; text: string } | null>(null)
-  const saved = useQuery({ queryKey: ['news', frequency], queryFn: () => api.news(frequency) })
+  const latest = useQuery({ queryKey: ['news', frequency], queryFn: () => api.news(frequency) })
+  // "Past summaries": null shows the latest summary, otherwise a dated copy from AINews/history.
+  const [selected, setSelected] = useState<string | null>(null)
+  const history = useQuery({ queryKey: ['news-history', frequency], queryFn: () => api.newsHistory(frequency) })
+  const past = useQuery({
+    queryKey: ['news-history', frequency, selected],
+    queryFn: () => api.newsHistoryEntry(frequency, selected!),
+    enabled: selected !== null,
+  })
+  const saved = selected === null ? latest : past
+  useEffect(() => setSelected(null), [frequency])
+  // When the server says "try again later", keep the button disabled until then (per frequency).
+  const [waitUntil, setWaitUntil] = useState<Partial<Record<Frequency, number>>>({})
+  const [now, setNow] = useState(() => Date.now())
+  const waitSeconds = Math.max(0, Math.ceil(((waitUntil[frequency] ?? 0) - now) / 1000))
+  useEffect(() => {
+    if (waitSeconds <= 0) return
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [waitSeconds])
 
   const fetchNews = async () => {
     setNotice(null)
     setPhase({ kind: 'fetching', draft: '' })
     let draft = ''
     try {
-      // The summary is saved as soon as it is written (no review step).
-      await streamSSE('/api/news/runs', { frequency, review: false, model }, (event, data) => {
+      // The summary is saved as soon as it is written.
+      await streamSSE('/api/news/runs', { frequency, model }, (event, data) => {
         if (event === 'token') {
           draft += data.text
           setPhase({ kind: 'fetching', draft })
@@ -37,10 +56,16 @@ export function NewsPage({ model, sidebarOpen, onOpenSidebar }: { model: string;
         if (event === 'error') setNotice({ tone: 'error', text: data.message })
       })
     } catch (error) {
+      if (error instanceof ApiError && error.retryAfter) {
+        setNow(Date.now())
+        setWaitUntil((prev) => ({ ...prev, [frequency]: Date.now() + error.retryAfter! * 1000 }))
+      }
       setNotice({ tone: 'error', text: error instanceof Error ? error.message : String(error) })
     }
     setPhase({ kind: 'idle' })
+    setSelected(null)
     void queryClient.invalidateQueries({ queryKey: ['news', frequency] })
+    void queryClient.invalidateQueries({ queryKey: ['news-history', frequency] })
   }
 
   const busy = phase.kind === 'fetching'
@@ -83,11 +108,12 @@ export function NewsPage({ model, sidebarOpen, onOpenSidebar }: { model: string;
             <button
               type="button"
               onClick={fetchNews}
-              disabled={busy}
+              disabled={busy || waitSeconds > 0}
+              title={waitSeconds > 0 ? `Available again in ${waitSeconds}s` : undefined}
               className="ml-auto inline-flex items-center gap-2 rounded-full bg-accent px-5 py-2 text-sm font-medium text-white shadow-lg shadow-accent/25 transition-opacity hover:opacity-85 disabled:opacity-40"
             >
               <OrbLogo size={18} spinning={phase.kind === 'fetching'} className="ring-2 ring-white/70" />
-              Fetch latest news
+              {waitSeconds > 0 ? `Try again in ${formatCountdown(waitSeconds)}` : 'Fetch latest news'}
             </button>
           </div>
 
@@ -123,8 +149,29 @@ export function NewsPage({ model, sidebarOpen, onOpenSidebar }: { model: string;
                 <Loader2 className="size-5 animate-spin text-muted" />
               ) : saved.data?.markdown ? (
                 <div className="rounded-2xl border border-line p-6">
-                  <div className="mb-4 text-xs text-faint">
-                    Last saved {new Date((saved.data.updated_at ?? 0) * 1000).toLocaleString()} · AINews/{frequency}_summary.md
+                  <div className="mb-4 flex flex-wrap items-center justify-between gap-2 text-xs text-faint">
+                    <span>
+                      {selected === null ? 'Last saved' : 'Saved'} {new Date((saved.data.updated_at ?? 0) * 1000).toLocaleString()} ·{' '}
+                      {selected === null ? `AINews/${frequency}_summary.md` : `AINews/history/${frequency}/${selected}.md`}
+                    </span>
+                    {(history.data?.length ?? 0) > 1 && (
+                      <label className="inline-flex items-center gap-2">
+                        <History className="size-3.5" />
+                        <span className="sr-only">Past summaries</span>
+                        <select
+                          value={selected ?? ''}
+                          onChange={(event) => setSelected(event.target.value || null)}
+                          className="rounded-full border border-line bg-app px-3 py-1 text-xs text-fg outline-none focus:border-accent"
+                        >
+                          <option value="">Latest summary</option>
+                          {history.data!.slice(1).map((entry) => (
+                            <option key={entry.id} value={entry.id}>
+                              {new Date(entry.updated_at * 1000).toLocaleString()}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
                   </div>
                   <NewsDigest content={saved.data.markdown} />
                 </div>

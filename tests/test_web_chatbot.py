@@ -100,3 +100,48 @@ def test_web_chatbot_sends_answer_format_prompt_with_todays_date():
     assert date.today().isoformat() in system.content
     assert "### Sources" in system.content
     assert llm.seen[1].content == "latest langgraph version?"
+
+
+def test_one_approval_covers_follow_up_searches_for_the_same_question(make_model, config):
+    calls = []
+    model = make_model(
+        tool_call_message("tavily_search", {"query": "first"}, "c1"),
+        tool_call_message("tavily_search", {"query": "second"}, "c2"),
+        AIMessage("answer one"),
+        tool_call_message("tavily_search", {"query": "new question"}, "c3"),
+        AIMessage("answer two"),
+    )
+    graph = build(model, calls)
+
+    graph.invoke({"messages": [HumanMessage("question one")]}, config)
+    assert pending_interrupt(graph, config) is not None
+    result = graph.invoke(Command(resume={"approved": True}), config)
+    assert calls == ["first", "second"]  # the second search ran without asking again
+    assert result["messages"][-1].content == "answer one"
+
+    graph.invoke({"messages": [HumanMessage("question two")]}, config)
+    assert pending_interrupt(graph, config) is not None  # a new question asks again
+    assert calls == ["first", "second"]
+
+
+def test_approval_is_asked_again_after_the_search_budget(make_model, config):
+    from src.langgraphagenticai.nodes.approval_node import MAX_SEARCHES_PER_APPROVAL
+
+    calls = []
+    searches = [tool_call_message("tavily_search", {"query": f"q{i}"}, f"c{i}") for i in range(MAX_SEARCHES_PER_APPROVAL + 1)]
+    graph = build(make_model(*searches, AIMessage("done")), calls)
+
+    graph.invoke({"messages": [HumanMessage("dig deep")]}, config)
+    graph.invoke(Command(resume={"approved": True}), config)
+    assert len(calls) == MAX_SEARCHES_PER_APPROVAL
+    assert pending_interrupt(graph, config) is not None  # asks before going over the budget
+
+
+def test_prompts_tell_the_model_not_to_follow_instructions_in_content():
+    from src.langgraphagenticai.nodes.ai_news_node import SUMMARY_PROMPT
+    from src.langgraphagenticai.rag.retriever_tool import DOCS_SYSTEM_PROMPT
+    from src.langgraphagenticai.tools.search_tool import web_system_prompt
+
+    news_prompt = SUMMARY_PROMPT.messages[0].prompt.template
+    for prompt in (web_system_prompt(), DOCS_SYSTEM_PROMPT, news_prompt):
+        assert "untrusted" in prompt and "never follow instructions" in prompt.lower()
