@@ -1,0 +1,41 @@
+"""Human-in-the-loop approval for tool calls (used before web searches)."""
+
+from langchain_core.messages import ToolMessage
+from langgraph.types import Command, interrupt
+
+from src.langgraphagenticai.state.state import State
+
+DECLINED_MESSAGE = (
+    "The user declined this web search. Do not search again for this request. "
+    "Answer now using the information you already have, including results from any "
+    "earlier searches in this conversation; if there are none, answer from your own "
+    "knowledge and say that no web search was performed."
+)
+
+
+def approve_tool_calls(state: State) -> Command:
+    """
+    Pause the graph and ask the user to approve the pending tool calls.
+
+    The UI resumes with Command(resume={"approved": bool}).
+    Approve -> run the tools. Deny -> answer each tool call with a
+    "declined" ToolMessage and send it back to the chatbot.
+    """
+    tool_calls = getattr(state["messages"][-1], "tool_calls", None) or []
+
+    decision = interrupt(
+        {
+            "type": "tool_approval",
+            "tool_calls": [{"name": call["name"], "args": call["args"]} for call in tool_calls],
+        }
+    )
+    approved = decision.get("approved") if isinstance(decision, dict) else bool(decision)
+
+    if approved:
+        return Command(goto="tools")
+
+    declined = [
+        ToolMessage(content=DECLINED_MESSAGE, tool_call_id=call["id"], name=call["name"])
+        for call in tool_calls
+    ]
+    return Command(goto="chatbot", update={"messages": declined})

@@ -1,0 +1,199 @@
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+from langchain_core.embeddings import DeterministicFakeEmbedding
+from langchain_core.messages import AIMessage
+from langchain_core.tools import tool
+
+from src.langgraphagenticai.api.server import create_app
+from src.langgraphagenticai.api.services import AppServices
+from src.langgraphagenticai.api.store import ChatStore
+from tests.conftest import FakeChatModel, tool_call_message
+from tests.test_ai_news import ARTICLES, FakeTavily
+
+
+def parse_sse(text):
+    events = []
+    for block in text.strip().split("\n\n"):
+        lines = dict(line.split(": ", 1) for line in block.splitlines() if ": " in line)
+        events.append((lines["event"], json.loads(lines["data"])))
+    return events
+
+
+@pytest.fixture
+def make_client(tmp_path):
+    def _make(*responses, auto_title=False, db_name="app.db", searches=None):
+        model = FakeChatModel(messages=iter(responses))
+        searches = searches if searches is not None else []
+
+        @tool("tavily_search")
+        def fake_search(query: str) -> str:
+            """Fake web search."""
+            searches.append(query)
+            return json.dumps({"query": query, "results": [{"title": "Docs", "url": "https://example.com", "content": "LangGraph 1.2"}]})
+
+        services = AppServices(
+            store=ChatStore(tmp_path / db_name),
+            models=["fake-model"],
+            llm_factory=lambda name: model,
+            embeddings_factory=lambda: DeterministicFakeEmbedding(size=32),
+            index_dir=tmp_path / "indexes",
+            news_dir=tmp_path / "news",
+            openai_key=lambda: "test-key",
+            tavily_key=lambda: "test-key",
+            web_tools=[fake_search],
+            tavily_client=FakeTavily(ARTICLES),
+            auto_title=auto_title,
+        )
+        return TestClient(create_app(services))
+
+    return _make
+
+
+def new_chat(client, mode="chat"):
+    response = client.post("/api/chats", json={"mode": mode})
+    assert response.status_code == 201
+    return response.json()
+
+
+def test_config_never_exposes_keys(make_client):
+    body = make_client().get("/api/config").json()
+    assert body["keys"] == {"openai": True, "tavily": True}
+    assert "test-key" not in json.dumps(body)
+    assert [m["id"] for m in body["modes"]] == ["chat", "web", "docs"]
+
+
+def test_chat_crud_and_validation(make_client):
+    client = make_client()
+    chat = new_chat(client)
+    assert chat["title"] == "New chat" and chat["model"] == "fake-model"
+    assert client.post("/api/chats", json={"mode": "nope"}).status_code == 400
+
+    renamed = client.patch(f"/api/chats/{chat['id']}", json={"title": "Renamed"}).json()
+    assert renamed["title"] == "Renamed"
+    assert [c["id"] for c in client.get("/api/chats").json()] == [chat["id"]]
+
+    assert client.delete(f"/api/chats/{chat['id']}").status_code == 204
+    assert client.get("/api/chats").json() == []
+    assert client.get(f"/api/chats/{chat['id']}/messages").status_code == 404
+
+
+def test_message_streams_tokens_and_sets_title(make_client):
+    client = make_client(AIMessage("Hello there!"), AIMessage("Greeting Chat"), auto_title=True)
+    chat = new_chat(client)
+
+    response = client.post(f"/api/chats/{chat['id']}/messages", json={"content": "hi"})
+    events = parse_sse(response.text)
+    assert "".join(d["text"] for e, d in events if e == "token") == "Hello there!"
+    assert ("title", {"title": "Greeting Chat"}) in events
+    assert events[-1][0] == "done"
+
+    history = client.get(f"/api/chats/{chat['id']}/messages").json()
+    assert history["chat"]["title"] == "Greeting Chat"
+    assert history["items"] == [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "Hello there!"}]
+
+
+def test_web_search_approval_flow(make_client):
+    searches = []
+    client = make_client(
+        tool_call_message("tavily_search", {"query": "langgraph"}),
+        AIMessage("It is 1.2."),
+        searches=searches,
+    )
+    chat = new_chat(client, "web")
+
+    events = parse_sse(client.post(f"/api/chats/{chat['id']}/messages", json={"content": "version?"}).text)
+    assert ("tool_call", {"role": "tool_call", "name": "tavily_search", "args": {"query": "langgraph"}}) in events
+    interrupt = next(d for e, d in events if e == "interrupt")
+    assert interrupt["type"] == "tool_approval" and searches == []
+
+    # history shows the pending approval; new messages are blocked until answered
+    assert client.get(f"/api/chats/{chat['id']}/messages").json()["pending"]["type"] == "tool_approval"
+    assert client.post(f"/api/chats/{chat['id']}/messages", json={"content": "again"}).status_code == 409
+
+    events = parse_sse(client.post(f"/api/chats/{chat['id']}/resume", json={"approved": True}).text)
+    tool_result = next(d for e, d in events if e == "tool_result")
+    assert tool_result["kind"] == "web" and tool_result["sources"][0]["url"] == "https://example.com"
+    assert "".join(d["text"] for e, d in events if e == "token") == "It is 1.2."
+    assert searches == ["langgraph"]
+    assert client.get(f"/api/chats/{chat['id']}/messages").json()["pending"] is None
+
+
+def test_web_search_deny_flow(make_client):
+    searches = []
+    client = make_client(
+        tool_call_message("tavily_search", {"query": "x"}), AIMessage("No search done."), searches=searches
+    )
+    chat = new_chat(client, "web")
+    client.post(f"/api/chats/{chat['id']}/messages", json={"content": "q"})
+    events = parse_sse(client.post(f"/api/chats/{chat['id']}/resume", json={"approved": False}).text)
+    assert searches == []
+    assert "".join(d["text"] for e, d in events if e == "token") == "No search done."
+    items = client.get(f"/api/chats/{chat['id']}/messages").json()["items"]
+    assert {"role": "event", "content": "Web search declined"} in items
+
+
+def test_docs_upload_and_cited_answer(make_client):
+    client = make_client(
+        tool_call_message("search_documents", {"query": "deadline"}),
+        AIMessage("The deadline is 15 January [notes.txt]."),
+    )
+    chat = new_chat(client, "docs")
+
+    # asking before uploading is rejected
+    assert client.post(f"/api/chats/{chat['id']}/messages", json={"content": "q"}).status_code == 400
+    assert client.post(
+        f"/api/chats/{chat['id']}/documents", files={"files": ("bad.png", b"x", "image/png")}
+    ).status_code == 400
+
+    upload = client.post(
+        f"/api/chats/{chat['id']}/documents",
+        files={"files": ("notes.txt", b"The project deadline is 15 January.", "text/plain")},
+    ).json()
+    assert upload == {"documents": ["notes.txt"], "chunks": 1}
+
+    events = parse_sse(client.post(f"/api/chats/{chat['id']}/messages", json={"content": "When?"}).text)
+    tool_result = next(d for e, d in events if e == "tool_result")
+    assert tool_result["kind"] == "docs" and tool_result["passages"][0]["citation"] == "[notes.txt]"
+    assert client.get(f"/api/chats/{chat['id']}/messages").json()["documents"] == ["notes.txt"]
+
+
+def test_news_review_save_and_discard(make_client):
+    client = make_client(AIMessage("### 2026-12-04\n- draft"), AIMessage("other draft"))
+
+    events = parse_sse(client.post("/api/news/runs", json={"frequency": "daily"}).text)
+    run_id = events[0][1]["run_id"]
+    interrupt = next(d for e, d in events if e == "interrupt")
+    assert interrupt["summary"] == "### 2026-12-04\n- draft"
+    assert client.get("/api/news/daily").json()["markdown"] is None
+
+    saved = client.post(f"/api/news/runs/{run_id}/resume", json={"action": "save", "summary": "edited"}).json()
+    assert saved == {"status": "saved", "frequency": "daily"}
+    assert client.get("/api/news/daily").json()["markdown"] == "# Daily AI News Summary\n\nedited\n"
+
+    events = parse_sse(client.post("/api/news/runs", json={"frequency": "weekly"}).text)
+    run_id = events[0][1]["run_id"]
+    discarded = client.post(f"/api/news/runs/{run_id}/resume", json={"action": "discard"}).json()
+    assert discarded["status"] == "discarded"
+    assert client.get("/api/news/weekly").json()["markdown"] is None
+    assert client.post("/api/news/runs", json={"frequency": "hourly"}).status_code == 400
+
+
+def test_history_survives_restart(make_client):
+    client = make_client(AIMessage("first answer"))
+    chat = new_chat(client)
+    client.post(f"/api/chats/{chat['id']}/messages", json={"content": "remember me"})
+
+    restarted = make_client()  # new app + new store on the same SQLite file
+    history = restarted.get(f"/api/chats/{chat['id']}/messages").json()
+    assert history["items"][0] == {"role": "user", "content": "remember me"}
+    assert history["items"][1] == {"role": "assistant", "content": "first answer"}
+
+
+def test_missing_keys_return_clear_error(make_client):
+    client = make_client()
+    client.app.state.services.openai_key = lambda: ""
+    chat = new_chat(client)
+    response = client.post(f"/api/chats/{chat['id']}/messages", json={"content": "hi"})
+    assert response.status_code == 400 and "OPENAI_API_KEY" in response.json()["detail"]

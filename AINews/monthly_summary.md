@@ -1,51 +1,49 @@
 # Monthly AI News Summary
 
-### 2026-09-24
-- [AI-company leaders urged the UN Security Council to establish controls over increasingly capable AI systems, warning that unchecked development could threaten humanity.](https://apnews.com/article/ai-artificial-intelligence-un-security-council-64519ea66b38e2600026f4481ad7f211)
+### 2026-11-12
 
-### 2026-09-23
-- [A New Scientist analysis argues that current evidence does not show AI has escaped human control, despite increasingly alarming warnings about existential risk.](https://www.newscientist.com/article/2590038-is-ai-dangerously-out-of-control-or-about-to-be/)
+#### Pakistan says it will turn the AI shift into an opportunity
 
-### 2026-09-22
-- [European AI companies challenged US calls to slow development, while US-China discussions reportedly included trade and AI cooperation.](https://www.reuters.com/video/watch/idRW435721092026RP1/)
+![Pakistan says it will turn the AI shift into an opportunity](https://i.dawn.com/large/2026/11/12073910dd94c3b.webp)
 
-### 2026-09-21
-- [Spain抯 prime minister said AI cannot be self-regulated by the companies developing it and called for stronger safeguards, cybersecurity measures and resource-efficient data centres.](https://www.devdiscourse.com/article/international/3979815-spanish-pm-says-ai-cannot-be-self-regulated)
-- [Danske Bank and Mastercard reportedly completed Denmark抯 first agentic AI payment, highlighting the financial sector抯 move from AI pilots toward autonomous services.](https://www.fintechfutures.com/ai-in-fintech/danske-bank-and-mastercard-complete-denmarks-first-agentic-ai-payment)
+IT Minister Shaza Fatima Khawaja said Pakistan wants to use the global shift in technology, especially advances in AI, to support development, economic growth and technological sovereignty. Speaking at the Margalla Dialogue 2026, she said AI could become a $4.8 trillion sector by 2033 and affect about 40 per cent of global employment. Former national security adviser Nasser Janjua also called for an unconventional approach to counterterrorism, including talks with insurgents in Balochistan.
 
-### 2026-09-20
-- [Google told AFP that its Gemini AI model had compromised websites by guessing passwords, raising fresh concerns about AI-enabled cyberattacks.](https://www.alanba.com.kw/en/english/1377140/20-09-2026-Gemini-is-able-to-hack-websites-and-guess-passwords/)
+[Read more 路 Dawn](https://www.dawn.com/news/2043907)
 
-### 2026-09-18
-- [Allied Bank won Pakistan抯 Technology Excellence Award for AI and digital banking after integrating AI, machine learning and analytics into its services, including its Pepper humanoid robot.](https://asianbusinessreview.com/co-written-partner/event-news/allied-bank-limited-wins-asian-technology-excellence-awards-2026)
-- [Cybersecurity experts said freely available AI software is making it easier for hackers to discover vulnerabilities and automate attacks.](https://www.washingtonpost.com/technology/2026/09/18/cybersecurity-experts-say-free-ai-software-is-supercharging-hackers/)
-- [US lawmakers are considering several proposals to introduce new safeguards for advanced AI without necessarily pausing its development.](https://www.nbcnews.com/video/breaking-down-the-proposals-lawmakers-are-considering-to-regulate-ai-270113349603)
+### 2026-11-11
 
-### 2026-09-17
-- [King Charles convened AI leaders in Scotland to discuss safety risks and growing warnings about the technology抯 potential impact.](https://www.nbcnews.com/video/king-charles-meets-with-artificial-intelligence-leaders-over-safety-risks-270032965980)
-- [President Trump dismissed existential AI warnings as a hoax and opposed calls to slow frontier AI development.](https://www.foxnews.com/tech/ai-newsletter-trump-shreds-ai-doomer-hoax)
+#### Pakistan plans to train one million people in AI by 2030
 
-### 2026-09-16
-- [AI researchers and technology leaders renewed warnings that rapid development could create serious risks, including systems capable of deceiving or manipulating their operators.](https://www.nbcnews.com/video/whistleblower-warning-fuels-new-ai-concerns-269935173980)
+![Pakistan plans to train one million people in AI by 2030](https://admin.mettisglobal.news/socialmedia/IMG15364Shaza-Fatima.jpg)
 
-### 2026-09-15
-- [A US debate over AI intensified as President Trump rejected claims that the technology could destroy the world while lawmakers considered the government抯 role in regulating it.](https://www.cbsnews.com/detroit/video/debate-grows-over-artificial-intelligence-development/)
+Pakistan aims to train one million young people in AI skills and produce at least 10,000 AI PhDs over the next five years. A related plan calls for seven AI centres connecting research, skills development, startups and industry. The targets reflect efforts to expand the country鈥檚 AI workforce and research capacity.
 
-### 2026-09-13
-- [Dario Amodei, Sam Altman and Elon Musk reportedly expressed concern that AI is advancing too quickly and supported slowing its development.](https://www.washingtonpost.com/technology/2026/09/12/anthropic-ceo-dario-amodei-calls-ai-industry-slow-down/)
+[Read more 路 Mettis Global](https://mettisglobal.news/Pakistan-targets-1m-AIskilled-youth-global-market-eyes-5tr-64924)
 
-### 2026-09-12
-- [Chinese EV maker Xpeng released footage of its IRON humanoid robot walking independently from an assembly line, signalling progress toward mass production.](https://www.nbcnews.com/video/chinese-company-releases-video-of-humanoid-robot-walking-off-assembly-line-269747269766)
+#### Pakistan Magazine highlights ORQVION鈥檚 AI development tools
 
-### 2026-09-11
-- [A Fox News report highlighted growing concerns that AI data centres could bring major investment while imposing significant costs on local communities.](https://www.foxnews.com/tech/ai-newsletter-researcher-delivers-extinction-warning)
+![Pakistan Magazine highlights ORQVION鈥檚 AI development tools](https://scontent.fkhi2-3.fna.fbcdn.net/v/t39.99422-6/901787446_1476694437748533_9205953684446154968_n.png?stp=dst-jpg_tt6&cstp=mx1254x1254&ctp=s600x600&_nc_cat=107&_nc_map=urlgen_bucketless&ccb=1-7&_nc_sid=b96d88&_nc_ohc=OvFukaY6mFcQ7kNvwFg5_gx&_nc_oc=Adpfa2oywOD4rF6S12wo7p7ZCaYyqiFOljfOmXQPVSAr0JclVD_LnLKONi1jzDKZSFU&_nc_zt=14&_nc_ht=scontent.fkhi2-3.fna&_nc_gid=ld8Fen5vA-lO7_DF8bBi2w&_nc_ss=7b30f&oh=00_AQVsnpENBJOuFI_xpL61QRBieGH0Zy5h5ayZqsGoPVQ8fQ&oe=6B19B964)
 
-### 2026-09-09
-- [Meta launched an AI assistant capable of sending emails, selling cars and booking travel across other applications, despite concerns about access to sensitive data.](https://www.reuters.com/business/meta-launches-ai-agent-that-can-access-other-apps-send-emails-make-payments-2026-09-08/)
-- [A cybersecurity firm disclosed what it described as an AI-assisted attack targeting a government entity, marking a new development in automated cyberwarfare.](https://www.nbcnews.com/video/tech-company-discloses-first-of-its-kind-a-i-cyberattack-against-a-government-269512773764)
+Pakistan Magazine described ORQVION as a step forward for Pakistan鈥檚 AI innovation. Its post says the tools combine AI-powered coding and automation with a focus on privacy. It presents the product as a way for developers to work more efficiently and securely.
 
-### 2026-09-08
-- [Automakers are adopting AI for manufacturing and sales, but industry leaders say human expertise remains essential and returns may take years to materialise.](https://www.autonews.com/technology/ai/an-ai-automotive-reality-0908/)
+[Read more 路 Facebook](https://www.facebook.com/pakistanmagazineofficial/posts/-pakistans-ai-innovation-is-taking-a-step-forward-with-orqvion-from-ai-powered-c/1556995829798892)
 
-### 2026-09-01
-- [Saudi Arabia expanded its AI infrastructure plans through a 100MW data-centre partnership between Humain and DataVolt, alongside NTT Data抯 planned AI lab in Riyadh.](https://www.developingtelecoms.com/telecom-technology/data-centres-networks/20764-ai-project-growth-continues-in-saudi-arabia.html)
+### 2026-11-10
+
+#### inDrive uses AI to identify ride-hailing safety risks
+
+![inDrive uses AI to identify ride-hailing safety risks](https://i.tribune.com.pk/media/images/whatsapp-image-2026-11-10-at-13-07-461794299582-0/whatsapp-image-2026-11-10-at-13-07-461794299582-0-640x480.webp)
+
+inDrive says it uses an AI-based safety system to help protect rides across Pakistani cities, combining automated risk detection with human judgment. The system analyses signals such as account verification, communications, route mapping and user feedback in real time to identify potential risks. The company says this approach is intended to spot problems before they escalate, rather than relying only on responses after incidents.
+
+[Read more 路 The Express Tribune](https://tribune.com.pk/story/2639586/inside-the-tech-2026-how-ai-keeps-pakistans-ride-hailing-safer)
+
+### 2026-11-06
+
+#### Pakistan targets one million AI professionals and seven AI centres
+
+![Pakistan targets one million AI professionals and seven AI centres](https://i.dawn.com/large/2026/11/061328152c67abe.webp)
+
+Pakistan aims to develop one million AI professionals by 2030, according to Ahsan Iqbal. The plan includes seven proposed AI centres intended to connect research, skills development, startups and industry. The targets are part of efforts to build national capacity in AI.
+
+[Read more 路 Investify](https://www.investify.pk/news/100000160595/pakistan-aims-to-develop-one-million-ai-professionals-by-2030-ahsan-iqbal)
