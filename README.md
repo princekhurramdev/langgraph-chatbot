@@ -1,3 +1,14 @@
+---
+title: LangGraph AI Assistant
+emoji: 🔮
+colorFrom: purple
+colorTo: indigo
+sdk: docker
+app_port: 8000
+pinned: false
+short_description: Chat, web search, docs Q&A and AI news with LangGraph
+---
+
 # Agentic AI Chatbot & News Summarizer
 
 A ChatGPT-style web app (React + FastAPI) powered by LangGraph: chat with OpenAI models, let the assistant search the web with Tavily (with your approval), ask questions about your own documents, and generate illustrated AI news digests that are saved automatically.
@@ -155,6 +166,10 @@ Without Supabase settings the app keeps everything on your computer: chats in `d
 - **Render (API):** build `pip install -r requirements.txt`, start `uvicorn src.langgraphagenticai.api.server:create_app --factory --host 0.0.0.0 --port $PORT`. Add the `.env` values in the Environment tab, plus `TRUST_PROXY=true` and `CORS_ORIGINS=https://your-site.vercel.app`.
 - **Vercel (React app):** root directory `frontend`, build `npm run build`, output `dist`, and the environment variable `VITE_API_URL=https://your-api.onrender.com`.
 - Or skip Vercel: the Dockerfile builds the React app into the same server, so one Render service serves both.
+
+### Hugging Face Spaces (free, no card)
+
+The YAML header at the top of this README configures a Docker Space: the Dockerfile builds the React app and the API into one image, served on port 8000. In the Space's **Settings → Variables and secrets**, add `OPENAI_API_KEY`, `TAVILY_API_KEY`, `DATABASE_URL` and `SUPABASE_SERVICE_KEY` as *secrets*, and `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` and `TRUST_PROXY=true` as *variables*. Open the app at its direct address (`https://<user>-<space>.hf.space`) rather than inside the huggingface.co page, so sign-in can keep its session.
 
 ## Scheduled news
 
