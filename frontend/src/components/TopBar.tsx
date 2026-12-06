@@ -1,4 +1,4 @@
-import { AlertTriangle, Check, ChevronDown, FileText, Globe, MessageCircle, Moon, PanelLeft, Share, Sun } from 'lucide-react'
+import { AlertTriangle, Check, ChevronDown, FileText, Globe, MessageCircle, Moon, NotebookPen, PanelLeft, Share, Sun } from 'lucide-react'
 import type { ReactNode } from 'react'
 import type { Theme } from '../hooks/useTheme'
 import type { Config, Mode } from '../lib/api'
@@ -20,6 +20,8 @@ interface TopBarProps {
   theme: Theme
   sidebarOpen: boolean
   canExport: boolean
+  hasInstructions: boolean
+  onEditInstructions: () => void
   onOpenSidebar: () => void
   onModelChange: (model: string) => void
   onToggleTheme: () => void
@@ -41,6 +43,17 @@ export function TopBar(props: TopBarProps) {
       {config && <KeyWarning keys={config.keys} />}
 
       <div className="ml-auto flex items-center gap-2">
+        <button
+          type="button"
+          className={pill}
+          onClick={props.onEditInstructions}
+          title={props.hasInstructions ? 'Edit this chat’s custom instructions' : 'Add custom instructions for this chat'}
+        >
+          <NotebookPen className="size-4" />
+          <span className="hidden sm:inline">Instructions</span>
+          {props.hasInstructions && <span className="size-1.5 rounded-full bg-accent" aria-label="(set)" />}
+        </button>
+
         <button
           type="button"
           role="switch"

@@ -3,6 +3,7 @@
 import json
 import shutil
 import threading
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -16,7 +17,18 @@ from src.langgraphagenticai.graph.graph_builder import GraphBuilder
 from src.langgraphagenticai.paths import AINEWS_DIR
 from src.langgraphagenticai.rag.index import build_vector_store
 from src.langgraphagenticai.rag.loader import load_files
-from src.langgraphagenticai.ui.uiconfigfile import Config
+from src.langgraphagenticai.config.app_config import Config
+
+MAX_CACHED_GRAPHS = 32  # compiled graphs kept in memory (least recently used dropped first)
+MAX_CACHED_INDEXES = 8  # FAISS indexes kept in memory; others are reloaded from disk when needed
+
+
+def _remember(cache: OrderedDict, key, value, max_size):
+    """Store value as the most recently used entry and drop the oldest ones over max_size."""
+    cache[key] = value
+    cache.move_to_end(key)
+    while len(cache) > max_size:
+        cache.popitem(last=False)
 
 
 @dataclass
@@ -32,19 +44,23 @@ class AppServices:
     web_tools: list | None = None  # injected in tests
     tavily_client: Any = None  # injected in tests
     auto_title: bool = True
-    _graphs: dict = field(default_factory=dict)
-    _indexes: dict = field(default_factory=dict)
-    _lock: threading.Lock = field(default_factory=threading.Lock)
+    max_history_tokens: int | None = None  # None = send the whole conversation to the model
+    max_cached_graphs: int = MAX_CACHED_GRAPHS
+    max_cached_indexes: int = MAX_CACHED_INDEXES
+    _graphs: OrderedDict = field(default_factory=OrderedDict)
+    _indexes: OrderedDict = field(default_factory=OrderedDict)
+    _lock: threading.RLock = field(default_factory=threading.RLock)
 
     # ---------- graphs ----------
     def graph(self, usecase, model, *, ask_before_search=True, review_news=True, chat_id=None):
-        vector_store, index_version = (None, None)
-        if usecase == "Chat with Docs":
-            vector_store, index_version = self.get_index(chat_id)
-        key = (usecase, model, ask_before_search, review_news, chat_id if vector_store else None, index_version)
         with self._lock:
-            if key not in self._graphs:
-                self._graphs[key] = GraphBuilder(
+            vector_store, index_version = (None, None)
+            if usecase == "Chat with Docs":
+                vector_store, index_version = self.get_index(chat_id)
+            key = (usecase, model, ask_before_search, review_news, chat_id if vector_store else None, index_version)
+            graph = self._graphs.get(key)
+            if graph is None:
+                graph = GraphBuilder(
                     self.llm_factory(model),
                     tavily_api_key=self.tavily_key(),
                     vector_store=vector_store,
@@ -54,8 +70,10 @@ class AppServices:
                     web_tools=self.web_tools,
                     tavily_client=self.tavily_client,
                     news_output_dir=self.news_dir,
+                    max_history_tokens=self.max_history_tokens,
                 ).setup_graph(usecase)
-            return self._graphs[key]
+            _remember(self._graphs, key, graph, self.max_cached_graphs)
+            return graph
 
     # ---------- per-chat document indexes ----------
     def _index_path(self, chat_id):
@@ -73,33 +91,62 @@ class AppServices:
         if not (path / "index.faiss").exists():
             return None, None
         version = (path / "index.faiss").stat().st_mtime_ns
-        cached = self._indexes.get(chat_id)
-        if cached and cached[1] == version:
-            return cached
-        store = FAISS.load_local(
-            str(path), self.embeddings_factory(), allow_dangerous_deserialization=True  # our own files
-        )
-        self._indexes[chat_id] = (store, version)
-        return store, version
+        with self._lock:
+            cached = self._indexes.get(chat_id)
+            if cached and cached[1] == version:
+                self._indexes.move_to_end(chat_id)
+                return cached
+            store = FAISS.load_local(
+                str(path), self.embeddings_factory(), allow_dangerous_deserialization=True  # our own files
+            )
+            _remember(self._indexes, chat_id, (store, version), self.max_cached_indexes)
+            return store, version
+
+    def _write_document_list(self, chat_id, names):
+        (self._index_path(chat_id) / "files.json").write_text(json.dumps(names), encoding="utf-8")
 
     def add_documents(self, chat_id, files):
         """Index (name, bytes) files into the chat's FAISS index. Returns (all_files, new_chunks)."""
         new_store, chunk_count = build_vector_store(load_files(files), self.embeddings_factory())
-        existing, _ = self.get_index(chat_id)
-        if existing is not None:
-            existing.merge_from(new_store)
-            new_store = existing
+        with self._lock:
+            existing, _ = self.get_index(chat_id)
+            if existing is not None:
+                existing.merge_from(new_store)
+                new_store = existing
 
-        path = self._index_path(chat_id)
-        path.mkdir(parents=True, exist_ok=True)
-        new_store.save_local(str(path))
-        names = self.list_documents(chat_id) + [name for name, _ in files]
-        (path / "files.json").write_text(json.dumps(names), encoding="utf-8")
-        return names, chunk_count
+            path = self._index_path(chat_id)
+            path.mkdir(parents=True, exist_ok=True)
+            new_store.save_local(str(path))
+            names = self.list_documents(chat_id)
+            names += [name for name, _ in files if name not in names]
+            self._write_document_list(chat_id, names)
+            return names, chunk_count
+
+    def remove_document(self, chat_id, name):
+        """Remove one document's passages from the chat's index. Returns the remaining file names."""
+        with self._lock:
+            names = self.list_documents(chat_id)
+            if name not in names:
+                raise KeyError(name)
+            remaining = [other for other in names if other != name]
+            store, _ = self.get_index(chat_id)
+            if store is None or not remaining:
+                self.delete_chat_data(chat_id)
+                return []
+            ids = [doc_id for doc_id, doc in store.docstore._dict.items() if doc.metadata.get("source") == name]
+            if ids:
+                store.delete(ids)
+            store.save_local(str(self._index_path(chat_id)))
+            self._write_document_list(chat_id, remaining)
+            return remaining
 
     def delete_chat_data(self, chat_id):
-        self._indexes.pop(chat_id, None)
-        shutil.rmtree(self._index_path(chat_id), ignore_errors=True)
+        """Forget a chat's index (memory and disk) and any graphs built for it."""
+        with self._lock:
+            self._indexes.pop(chat_id, None)
+            for key in [key for key in self._graphs if key[4] == chat_id]:
+                del self._graphs[key]
+            shutil.rmtree(self._index_path(chat_id), ignore_errors=True)
 
 
 def default_services() -> AppServices:
@@ -118,4 +165,5 @@ def default_services() -> AppServices:
         llm_factory=llm_factory,
         embeddings_factory=embeddings_factory,
         index_dir=data_dir / "indexes",
+        max_history_tokens=config.get_max_history_tokens(),
     )

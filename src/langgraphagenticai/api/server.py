@@ -4,8 +4,9 @@ Run (dev):  python -m uvicorn src.langgraphagenticai.api.server:create_app --fac
 """
 
 import uuid
+import weakref
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -14,9 +15,12 @@ from langgraph.types import Command
 from pydantic import BaseModel, Field
 
 from src.langgraphagenticai.api import settings
+from src.langgraphagenticai.api.chat_locks import ChatLocks
 from src.langgraphagenticai.api.services import AppServices, default_services
 from src.langgraphagenticai.api.store import DEFAULT_TITLE
 from src.langgraphagenticai.api.streaming import pending_interrupt, read_thread, history_from_messages, run_events, sse
+from src.langgraphagenticai.news_archive import entry_path, is_entry, list_entries, migrate_legacy_files
+from src.langgraphagenticai.nodes.ai_news_node import DEFAULT_NEWS_TOPIC, MAX_TOPIC_LENGTH
 from src.langgraphagenticai.rag.loader import SUPPORTED_EXTENSIONS
 from src.langgraphagenticai.utils import message_text, read_text_file
 
@@ -29,17 +33,21 @@ TITLE_PROMPT = (
     "Write a short title of 3 to 6 words for a conversation that starts with the message below. "
     "Reply with the title only, no quotes and no trailing punctuation.\n\nMessage: {content}"
 )
+NEWS_RUN_PREFIX = "news-"
+CHAT_BUSY = "This chat is still answering. Wait for it to finish, then try again."
 
 
 class CreateChat(BaseModel):
     mode: str = "chat"
     model: str | None = None
+    instructions: str = Field(default="", max_length=4000)
 
 
 class UpdateChat(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=120)
     mode: str | None = None
     model: str | None = None
+    instructions: str | None = Field(default=None, max_length=4000)
 
 
 class SendMessage(BaseModel):
@@ -58,6 +66,7 @@ class StartNews(BaseModel):
     frequency: str
     review: bool = True
     model: str | None = None
+    topic: str | None = Field(default=None, max_length=MAX_TOPIC_LENGTH)
 
 
 class ResumeNews(BaseModel):
@@ -77,6 +86,11 @@ def create_app(services: AppServices | None = None) -> FastAPI:
         allow_headers=["*"],
     )
     store = services.store
+    chat_locks = ChatLocks()
+    app.state.chat_locks = chat_locks
+    # Old one-file summaries move to AINews/{frequency}/YYYY-MM-DD.md; unfinished news runs are dropped.
+    migrate_legacy_files(services.news_dir, settings.NEWS_FREQUENCIES)
+    store.delete_threads(NEWS_RUN_PREFIX)
 
     # ---------- helpers ----------
     def get_chat_or_404(chat_id):
@@ -104,17 +118,37 @@ def create_app(services: AppServices | None = None) -> FastAPI:
             raise HTTPException(400, "Upload at least one document to this chat first.")
         return services.graph(usecase, model, ask_before_search=ask_before_search, chat_id=chat["id"])
 
-    def stream(events):
+    def chat_config(chat):
+        return {"configurable": {"thread_id": chat["id"], "instructions": chat.get("instructions") or ""}}
+
+    def lock_chat(chat_id):
+        token = chat_locks.acquire(chat_id)
+        if token is None:
+            raise HTTPException(409, CHAT_BUSY)
+        return lambda: chat_locks.release(chat_id, token)
+
+    def stream(events, on_finish=None):
+        """
+        Stream (event, data) pairs as SSE. on_finish runs once when the stream ends, is
+        stopped by the client, or is never started (then when the generator is garbage collected).
+        """
+
         def body():
             try:
                 for event, data in events:
                     yield sse(event, data)
             except Exception as error:  # surface errors to the UI instead of a broken stream
                 yield sse("error", {"message": str(error)})
+            finally:
+                if on_finish:
+                    on_finish()
             yield sse("done", {})
 
+        generator = body()
+        if on_finish:
+            weakref.finalize(generator, on_finish)
         return StreamingResponse(
-            body(),
+            generator,
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
@@ -135,6 +169,7 @@ def create_app(services: AppServices | None = None) -> FastAPI:
             "modes": MODE_INFO,
             "upload_types": [f".{ext}" for ext in SUPPORTED_EXTENSIONS],
             "keys": {"openai": bool(services.openai_key()), "tavily": bool(services.tavily_key())},
+            "news_default_topic": DEFAULT_NEWS_TOPIC,
         }
 
     # ---------- chats ----------
@@ -146,7 +181,7 @@ def create_app(services: AppServices | None = None) -> FastAPI:
     def create_chat(body: CreateChat):
         if body.mode not in settings.CHAT_MODES:
             raise HTTPException(400, f"Unknown mode: {body.mode}")
-        return store.create(body.mode, pick_model(body.model))
+        return store.create(body.mode, pick_model(body.model), instructions=body.instructions.strip())
 
     @app.patch("/api/chats/{chat_id}")
     def update_chat(chat_id: str, body: UpdateChat):
@@ -160,6 +195,8 @@ def create_app(services: AppServices | None = None) -> FastAPI:
     @app.delete("/api/chats/{chat_id}", status_code=204)
     def delete_chat(chat_id: str):
         get_chat_or_404(chat_id)
+        if chat_locks.is_running(chat_id):
+            raise HTTPException(409, CHAT_BUSY)
         store.delete(chat_id)
         services.delete_chat_data(chat_id)
 
@@ -179,12 +216,16 @@ def create_app(services: AppServices | None = None) -> FastAPI:
         chat = get_chat_or_404(chat_id)
         model = pick_model(body.model or chat["model"])
         graph = chat_graph(chat, model, body.ask_before_search)
-        config = {"configurable": {"thread_id": chat_id}}
-        if pending_interrupt(graph, config) is not None:
-            raise HTTPException(409, "Answer the pending approval first.")
-
-        first_message = chat["title"] == DEFAULT_TITLE
-        store.update(chat_id, model=model, **({"title": body.content[:60]} if first_message else {}))
+        config = chat_config(chat)
+        release = lock_chat(chat_id)
+        try:
+            if pending_interrupt(graph, config) is not None:
+                raise HTTPException(409, "Answer the pending approval first.")
+            first_message = chat["title"] == DEFAULT_TITLE
+            store.update(chat_id, model=model, **({"title": body.content[:60]} if first_message else {}))
+        except Exception:
+            release()
+            raise
 
         def events():
             yield from run_events(graph, {"messages": [HumanMessage(content=body.content)]}, config)
@@ -194,18 +235,23 @@ def create_app(services: AppServices | None = None) -> FastAPI:
                     store.update(chat_id, title=title)
                     yield "title", {"title": title}
 
-        return stream(events())
+        return stream(events(), on_finish=release)
 
     @app.post("/api/chats/{chat_id}/resume")
     def resume_chat(chat_id: str, body: ResumeChat):
         chat = get_chat_or_404(chat_id)
         model = pick_model(body.model or chat["model"])
         graph = chat_graph(chat, model, body.ask_before_search)
-        config = {"configurable": {"thread_id": chat_id}}
-        if pending_interrupt(graph, config) is None:
-            raise HTTPException(409, "Nothing is waiting for approval.")
-        store.update(chat_id)
-        return stream(run_events(graph, Command(resume={"approved": body.approved}), config))
+        config = chat_config(chat)
+        release = lock_chat(chat_id)
+        try:
+            if pending_interrupt(graph, config) is None:
+                raise HTTPException(409, "Nothing is waiting for approval.")
+            store.update(chat_id)
+        except Exception:
+            release()
+            raise
+        return stream(run_events(graph, Command(resume={"approved": body.approved}), config), on_finish=release)
 
     @app.post("/api/chats/{chat_id}/documents")
     def upload_documents(chat_id: str, files: list[UploadFile] = File(...)):
@@ -226,21 +272,41 @@ def create_app(services: AppServices | None = None) -> FastAPI:
         store.update(chat_id)
         return {"documents": names, "chunks": chunks}
 
-    # ---------- AI News ----------
-    def news_file(frequency):
-        return services.news_dir / f"{frequency}_summary.md"
+    @app.delete("/api/chats/{chat_id}/documents/{name}")
+    def remove_document(chat_id: str, name: str):
+        get_chat_or_404(chat_id)
+        if chat_locks.is_running(chat_id):
+            raise HTTPException(409, CHAT_BUSY)
+        try:
+            remaining = services.remove_document(chat_id, name)
+        except KeyError as error:
+            raise HTTPException(404, f"Document not found: {name}") from error
+        store.update(chat_id)
+        return {"documents": remaining}
 
+    # ---------- AI News ----------
     def check_frequency(frequency):
         if frequency not in settings.NEWS_FREQUENCIES:
             raise HTTPException(400, f"Unknown frequency: {frequency}")
 
     @app.get("/api/news/{frequency}")
-    def get_news(frequency: str):
+    def get_news(frequency: str, entry: str | None = Query(default=None)):
+        """A saved summary (the latest one unless `entry` names a date) and the list of saved dates."""
         check_frequency(frequency)
-        path = news_file(frequency)
-        if not path.exists():
-            return {"frequency": frequency, "markdown": None, "updated_at": None}
-        return {"frequency": frequency, "markdown": read_text_file(path), "updated_at": path.stat().st_mtime}
+        if entry is not None and not is_entry(entry):
+            raise HTTPException(400, "entry must be a date in YYYY-MM-DD form")
+        entries = list_entries(services.news_dir, frequency)
+        entry = entry or (entries[0] if entries else None)
+        path = entry_path(services.news_dir, frequency, entry) if entry else None
+        if path is None or not path.exists():
+            return {"frequency": frequency, "entry": None, "entries": entries, "markdown": None, "updated_at": None}
+        return {
+            "frequency": frequency,
+            "entry": entry,
+            "entries": entries,
+            "markdown": read_text_file(path),
+            "updated_at": path.stat().st_mtime,
+        }
 
     @app.post("/api/news/runs")
     def start_news(body: StartNews):
@@ -249,22 +315,23 @@ def create_app(services: AppServices | None = None) -> FastAPI:
         require_keys(settings.NEWS_USECASE)
         model = pick_model(body.model)
         graph = services.graph(settings.NEWS_USECASE, model, review_news=body.review)
-        run_id = f"news-{uuid.uuid4()}"
+        run_id = f"{NEWS_RUN_PREFIX}{uuid.uuid4()}"
         config = {"configurable": {"thread_id": run_id}}
+        graph_input = {"messages": [HumanMessage(content=frequency)], "frequency": frequency, "topic": body.topic or ""}
 
         def events():
             yield "run", {"run_id": run_id}
             paused = False
-            for event, data in run_events(
-                graph,
-                {"messages": [HumanMessage(content=frequency)], "frequency": frequency},
-                config,
-                nodes={"summarize_news"},
-            ):
-                paused = paused or event == "interrupt"
-                yield event, data
-            if not paused:
-                yield "saved", {"frequency": frequency}
+            try:
+                for event, data in run_events(graph, graph_input, config, nodes={"summarize_news"}):
+                    paused = paused or event == "interrupt"
+                    yield event, data
+                if not paused:
+                    entry = graph.get_state(config).values.get("entry")
+                    yield "saved", {"frequency": frequency, "entry": entry}
+            finally:
+                if not paused:  # finished or failed: its saved state is no longer needed
+                    store.checkpointer.delete_thread(run_id)
 
         return stream(events())
 
@@ -277,8 +344,11 @@ def create_app(services: AppServices | None = None) -> FastAPI:
         config = {"configurable": {"thread_id": run_id}}
         if pending_interrupt(graph, config) is None:
             raise HTTPException(409, "This news run is not waiting for review.")
-        result = graph.invoke(Command(resume=body.model_dump(exclude={"model"})), config)
-        return {"status": result.get("status"), "frequency": result.get("frequency")}
+        try:
+            result = graph.invoke(Command(resume=body.model_dump(exclude={"model"})), config)
+        finally:
+            store.checkpointer.delete_thread(run_id)
+        return {"status": result.get("status"), "frequency": result.get("frequency"), "entry": result.get("entry")}
 
     # ---------- built React app (production) ----------
     dist = settings.FRONTEND_DIST

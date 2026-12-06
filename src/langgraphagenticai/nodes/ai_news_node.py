@@ -9,11 +9,13 @@ from langchain_core.prompts import ChatPromptTemplate
 from langgraph.graph import END
 from langgraph.types import Command, interrupt
 
+from src.langgraphagenticai.news_archive import entry_path, today_entry
 from src.langgraphagenticai.paths import AINEWS_DIR
 from src.langgraphagenticai.state.state import NewsState
 from src.langgraphagenticai.utils import message_text
 
-NEWS_QUERY = "Top Artificial Intelligence (AI) technology news Pakistan and globally"
+DEFAULT_NEWS_TOPIC = "Top Artificial Intelligence (AI) technology news Pakistan and globally"
+MAX_TOPIC_LENGTH = 200
 TIME_RANGE_MAP = {"daily": "d", "weekly": "w", "monthly": "m", "year": "y"}
 DAYS_MAP = {"daily": 1, "weekly": 7, "monthly": 30, "year": 366}
 NO_NEWS_SUMMARY = "_No AI news articles were found for this time frame. Try a wider window._"
@@ -58,6 +60,12 @@ def find_article_image(url: str) -> str:
             return extract_article_image(page.decode("utf-8", errors="ignore"), str(response.url))
     except Exception:  # a missing picture must never break the news run
         return ""
+
+
+def news_topic(state) -> str:
+    """The search topic for this run: the user's topic, or the default one."""
+    topic = " ".join((state.get("topic") or "").split())[:MAX_TOPIC_LENGTH]
+    return topic or DEFAULT_NEWS_TOPIC
 
 
 ARTICLE_TEXT_LIMIT = 1500  # characters of each article's page text sent to the LLM
@@ -108,8 +116,9 @@ class AINewsNode:
         if frequency not in TIME_RANGE_MAP:
             raise ValueError(f"Unknown news frequency: {frequency!r}")
 
+        topic = news_topic(state)
         response = self.tavily.search(
-            query=NEWS_QUERY,
+            query=topic,
             topic="news",
             time_range=TIME_RANGE_MAP[frequency],
             include_answer="advanced",
@@ -122,7 +131,7 @@ class AINewsNode:
         with ThreadPoolExecutor(max_workers=8) as pool:
             images = list(pool.map(lambda item: find_article_image(item.get("url", "")), results))
         news = [{**item, "image": image} for item, image in zip(results, images)]
-        return {"frequency": frequency, "news_data": news}
+        return {"frequency": frequency, "topic": topic, "news_data": news}
 
     def summarize_news(self, state: NewsState) -> dict:
         """Summarize the fetched articles into Markdown with the LLM."""
@@ -160,13 +169,16 @@ class AINewsNode:
         return Command(goto=END, update={"status": "discarded"})
 
     def save_result(self, state: NewsState) -> dict:
-        """Write the summary to AINews/{frequency}_summary.md (UTF-8)."""
+        """Write the summary to AINews/{frequency}/YYYY-MM-DD.md (UTF-8); a later run the same day replaces it."""
         frequency = state["frequency"]
-        self.output_dir.mkdir(parents=True, exist_ok=True)
-        path = self.output_dir / f"{frequency}_summary.md"
+        entry = today_entry()
+        path = entry_path(self.output_dir, frequency, entry)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        topic = news_topic(state)
+        topic_line = f"_Topic: {topic}_\n\n" if topic != DEFAULT_NEWS_TOPIC else ""
         path.write_text(
-            f"# {frequency.capitalize()} AI News Summary\n\n{state['summary'].strip()}\n",
+            f"# {frequency.capitalize()} AI News Summary\n\n{topic_line}{state['summary'].strip()}\n",
             encoding="utf-8",
             newline="\n",
         )
-        return {"filename": str(path), "status": "saved"}
+        return {"filename": str(path), "entry": entry, "status": "saved"}

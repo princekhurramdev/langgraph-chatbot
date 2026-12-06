@@ -33,6 +33,7 @@ class GraphBuilder:
         web_tools=None,
         tavily_client=None,
         news_output_dir=AINEWS_DIR,
+        max_history_tokens=None,
     ):
         self.llm = model
         self.tavily_api_key = tavily_api_key
@@ -43,6 +44,7 @@ class GraphBuilder:
         self.web_tools = web_tools
         self.tavily_client = tavily_client
         self.news_output_dir = news_output_dir
+        self.max_history_tokens = max_history_tokens  # None = send the whole conversation
 
     def _require_tavily_key(self):
         if not self.tavily_api_key:
@@ -51,7 +53,7 @@ class GraphBuilder:
     def _tool_loop_graph(self, tools, system_prompt=None, require_approval=False):
         """chatbot -> (approve_search) -> tools -> chatbot ... until no tool calls."""
         graph = StateGraph(State)
-        graph.add_node("chatbot", ChatbotWithToolNode(self.llm, system_prompt).create_chatbot(tools))
+        graph.add_node("chatbot", ChatbotWithToolNode(self.llm, system_prompt, self.max_history_tokens).create_chatbot(tools))
         graph.add_node("tools", create_tool_node(tools))
         graph.add_edge(START, "chatbot")
 
@@ -67,7 +69,7 @@ class GraphBuilder:
     def basic_chatbot_build_graph(self):
         """START -> chatbot -> END"""
         graph = StateGraph(State)
-        graph.add_node("chatbot", BasicChatbotNode(self.llm).process)
+        graph.add_node("chatbot", BasicChatbotNode(self.llm, max_history_tokens=self.max_history_tokens).process)
         graph.add_edge(START, "chatbot")
         graph.add_edge("chatbot", END)
         return graph

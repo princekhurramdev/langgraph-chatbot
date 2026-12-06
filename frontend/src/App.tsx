@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useState } from 'react'
 import { ChatView } from './components/ChatView'
+import { InstructionsDialog } from './components/InstructionsDialog'
 import { NewsPage } from './components/NewsPage'
 import { Sidebar } from './components/Sidebar'
 import { TopBar } from './components/TopBar'
@@ -56,6 +57,9 @@ export default function App() {
   const [draftModel, setDraftModel] = useState('')
   const [askBeforeSearch, setAskBeforeSearch] = usePersistentState('ask-before-search', true)
   const [uploading, setUploading] = useState<string[]>([])
+  // Instructions typed on the empty page are used when that chat is created.
+  const [draftInstructions, setDraftInstructions] = useState('')
+  const [editingInstructions, setEditingInstructions] = useState(false)
 
   const chatId = route.page === 'chat' ? route.chatId : null
   const refreshChats = useCallback(() => void queryClient.invalidateQueries({ queryKey: ['chats'] }), [queryClient])
@@ -75,7 +79,10 @@ export default function App() {
 
   // Leaving a chat for the empty page goes back to the default model.
   useEffect(() => {
-    if (!chatId) setDraftModel('')
+    if (!chatId) {
+      setDraftModel('')
+      setDraftInstructions('')
+    }
   }, [chatId])
 
   const closeOnMobile = () => !isDesktop && setMobileSidebar(false)
@@ -89,7 +96,7 @@ export default function App() {
   /** The current chat id, creating the chat on first use. */
   const ensureChat = async () => {
     if (chatId) return chatId
-    const created = await api.createChat(mode, model)
+    const created = await api.createChat(mode, model, draftInstructions)
     chat.adoptNewChat(created.id)
     navigate.chat(created.id)
     refreshChats()
@@ -114,7 +121,7 @@ export default function App() {
       } else {
         // Attaching outside a Docs chat starts a new Docs chat.
         setDraftMode('docs')
-        const created = await api.createChat('docs', model)
+        const created = await api.createChat('docs', model, chatId ? '' : draftInstructions)
         if (!chatId) chat.adoptNewChat(created.id) // empty page: keep the local state
         navigate.chat(created.id)
         refreshChats()
@@ -145,6 +152,31 @@ export default function App() {
     // Show the new model at once, then save it on the chat.
     queryClient.setQueryData<Chat[]>(['chats'], (list) => list?.map((c) => (c.id === activeChat.id ? { ...c, model: next } : c)))
     void api.updateChat(activeChat.id, { model: next }).then(refreshChats)
+  }
+
+  const instructions = activeChat?.instructions ?? draftInstructions
+
+  const handleSaveInstructions = async (next: string) => {
+    setEditingInstructions(false)
+    if (!activeChat) return setDraftInstructions(next)
+    queryClient.setQueryData<Chat[]>(['chats'], (list) => list?.map((c) => (c.id === activeChat.id ? { ...c, instructions: next } : c)))
+    try {
+      await api.updateChat(activeChat.id, { instructions: next })
+    } catch (error) {
+      chat.pushItem({ role: 'error', content: error instanceof Error ? error.message : String(error) })
+    }
+    refreshChats()
+  }
+
+  const handleRemoveDocument = async (name: string) => {
+    if (!chatId) return
+    try {
+      const result = await api.removeDocument(chatId, name)
+      chat.setDocuments(result.documents)
+      refreshChats()
+    } catch (error) {
+      chat.pushItem({ role: 'error', content: error instanceof Error ? error.message : String(error) })
+    }
   }
 
   const handleDelete = async (id: string) => {
@@ -201,6 +233,8 @@ export default function App() {
               theme={theme}
               sidebarOpen={sidebarOpen}
               canExport={chat.items.length > 0}
+              hasInstructions={instructions.length > 0}
+              onEditInstructions={() => setEditingInstructions(true)}
               onOpenSidebar={() => setSidebarOpen(true)}
               onModelChange={handleModelChange}
               onToggleTheme={toggleTheme}
@@ -224,10 +258,20 @@ export default function App() {
               documents={chat.documents}
               uploading={uploading}
               onFiles={(files) => void handleFiles(files)}
+              onRemoveDocument={(name) => void handleRemoveDocument(name)}
             />
           </>
         )}
       </main>
+
+      {editingInstructions && (
+        <InstructionsDialog
+          initial={instructions}
+          forNewChat={!activeChat}
+          onSave={(next) => void handleSaveInstructions(next)}
+          onClose={() => setEditingInstructions(false)}
+        />
+      )}
     </div>
   )
 }

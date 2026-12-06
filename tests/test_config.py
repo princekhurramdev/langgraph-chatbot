@@ -1,14 +1,14 @@
 import pytest
 
 from src.langgraphagenticai.graph.graph_builder import GraphBuilder
-from src.langgraphagenticai.ui.uiconfigfile import Config
+from src.langgraphagenticai.config.app_config import Config
 
 
 def test_config_options():
     config = Config()
-    assert config.get_llm_options() == ["Openai"]
-    assert config.get_usecase_options() == ["Basic Chatbot", "Chatbot with Web", "AI News", "Chat with Docs"]
-    assert all(config.get_openai_model_options())
+    assert config.get_openai_model_options() and all(config.get_openai_model_options())
+    assert config.get_embedding_model()
+    assert config.get_max_history_tokens() > 0
 
 
 def test_unknown_usecase_raises(make_model):

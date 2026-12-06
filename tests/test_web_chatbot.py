@@ -93,7 +93,7 @@ def test_web_chatbot_sends_answer_format_prompt_with_todays_date():
 
     llm = RecordingLLM()
     node = ChatbotWithToolNode(llm, web_system_prompt).create_chatbot([])
-    node({"messages": [HumanMessage("latest langgraph version?")]})
+    node({"messages": [HumanMessage("latest langgraph version?")]}, {})
 
     system = llm.seen[0]
     assert isinstance(system, SystemMessage)

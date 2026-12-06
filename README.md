@@ -5,10 +5,11 @@ A ChatGPT-style web app (React + FastAPI) powered by LangGraph: chat with OpenAI
 ## Features
 
 - **Modern chat UI:** a React interface with a dark theme (purple glow) and a light theme, a sidebar of saved chats (rename, delete), streaming replies, Markdown with highlighted code blocks and copy buttons, Stop, voice dictation, and Markdown export.
-- **Chat:** multi-turn conversations. Every chat is saved in SQLite and survives restarts.
+- **Chat:** multi-turn conversations. Every chat is saved in SQLite and survives restarts. Only the most recent part of a long chat (about 12k tokens, set by `MAX_HISTORY_TOKENS`) is sent to the model, so long chats stay fast and cheap; the full history stays saved and visible.
+- **Custom instructions:** each chat can have its own instructions (the **Instructions** button in the top bar), added to the system prompt in every mode. Plain chat has a default system prompt that includes today's date.
 - **Web Search, with approval:** the model decides when to search. With *Ask before searching* on, the LangGraph graph pauses with `interrupt()` and shows the query; you click Approve or Deny. Results appear as source cards.
-- **Chat with Docs (RAG):** attach PDF, TXT or Markdown files. Each Docs chat gets its own FAISS index, saved on disk. Answers cite passages, for example `[report.pdf p.3]`.
-- **AI News:** fetch daily, weekly or monthly AI news. The summary streams in and is saved to `AINews/`. Each story is a card with a 3–5 sentence summary, a "Read more" link, and the article's own preview picture when the news site provides one.
+- **Chat with Docs (RAG):** attach PDF, TXT or Markdown files. Each Docs chat gets its own FAISS index, saved on disk. Search is hybrid: meaning-based FAISS search plus BM25 keyword search (for exact names, codes and numbers), merged with reciprocal rank fusion. Answers cite passages, for example `[report.pdf p.3]`. Remove a single document with the × on its chip.
+- **AI News:** fetch daily, weekly or monthly AI news on a topic you choose (blank = the default AI news topic). The summary streams in and is saved by date to `AINews/{frequency}/YYYY-MM-DD.md`; a history picker shows earlier summaries. Each story is a card with a 3–5 sentence summary, a "Read more" link, and the article's own preview picture when the news site provides one.
 - **Auto titles:** chats get a short AI-written title after the first reply.
 - **Keys stay on the server:** OpenAI and Tavily keys are read from `.env` and never sent to the browser.
 
@@ -73,7 +74,7 @@ flowchart LR
 agentic-chatbot/
 ├── run.ps1                         # .\run.ps1 (build + serve) or .\run.ps1 -Dev (hot reload)
 ├── requirements.txt / .env.example / pytest.ini
-├── AINews/                         # Saved news summaries
+├── AINews/                         # Saved news summaries: daily/, weekly/, monthly/ (one file per date)
 ├── data/                           # SQLite DB + FAISS indexes (created at runtime, gitignored)
 ├── frontend/                       # React app
 │   └── src/
@@ -84,13 +85,15 @@ agentic-chatbot/
 │       └── lib/api.ts              # Typed API client + SSE reader
 ├── tests/                          # Graph, RAG, news and API tests
 └── src/langgraphagenticai/
-    ├── api/                        # server.py, services.py, store.py, streaming.py, settings.py
+    ├── api/                        # server.py, services.py, store.py, streaming.py, settings.py, chat_locks.py
     ├── graph/graph_builder.py      # Builds all four workflows
-    ├── nodes/                      # chatbot, tool chatbot, approval, AI news nodes
-    ├── rag/                        # loader, FAISS index, retriever tool
+    ├── nodes/                      # chatbot, tool chatbot, approval, AI news nodes,
+    │                               # model_input.py (system prompt, instructions, history trimming)
+    ├── rag/                        # loader, FAISS index, hybrid (FAISS + BM25) retriever tool
+    ├── news_archive.py             # Dated news files and the move from the old single-file layout
     ├── state/state.py              # State and NewsState
     ├── tools/search_tool.py        # Tavily tool
-    └── ui/uiconfigfile.ini         # Model list, embedding model
+    └── config/app_config.ini       # Model list, embedding model, history token limit
 ```
 
 ## Setup
@@ -114,7 +117,7 @@ Copy-Item .env.example .env   # then put your keys in .env
 
 Or run it by hand: `python -m uvicorn src.langgraphagenticai.api.server:create_app --factory --port 8000` after `npm --prefix frontend run build`.
 
-Models come from `src/langgraphagenticai/ui/uiconfigfile.ini`; edit the list if a model isn't available to your account.
+Models, the embedding model and `MAX_HISTORY_TOKENS` come from `src/langgraphagenticai/config/app_config.ini`; edit the list if a model isn't available to your account.
 
 ## Tests
 
@@ -123,7 +126,7 @@ python -m pytest
 npm --prefix frontend run build   # TypeScript typecheck + production build
 ```
 
-The Python suite runs offline, with a fake chat model, a fake Tavily client and fake embeddings. It covers graph routing, approval approve/deny, news review save/discard, RAG citations, chat CRUD, SSE streaming, auto titles, and history surviving a restart.
+The Python suite runs offline, with a fake chat model, a fake Tavily client and fake embeddings. It covers graph routing, approval approve/deny, news review save/discard, news topics and history, RAG citations and hybrid search, document removal, history trimming, custom instructions, the one-run-per-chat lock, bounded caches, chat CRUD, SSE streaming, auto titles, and history surviving a restart.
 
 ## Limitations
 

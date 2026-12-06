@@ -59,3 +59,25 @@ def test_chat_with_docs_graph_uses_retriever(make_model, config, store):
 def test_chat_with_docs_requires_index(make_model):
     with pytest.raises(ValueError, match="document index"):
         GraphBuilder(make_model()).setup_graph("Chat with Docs")
+
+
+def test_bm25_ranks_exact_term_matches():
+    from src.langgraphagenticai.rag.retriever_tool import BM25
+
+    index = BM25(["the cat sat", "invoice INV-4471 is overdue", "dogs and cats"])
+    assert index.top("INV-4471", 3) == [1]
+    assert index.top("nothing matches", 3) == []
+
+
+def test_hybrid_search_finds_exact_terms_that_meaning_search_misses():
+    from src.langgraphagenticai.rag.retriever_tool import BM25, hybrid_search, stored_documents
+
+    files = [(f"filler{i}.txt", f"General notes number {i} about meetings and plans.".encode()) for i in range(12)]
+    files.append(("billing.txt", b"Invoice INV-4471 must be paid by Friday."))
+    vector_store, _ = build_vector_store(load_files(files), DeterministicFakeEmbedding(size=32))
+    chunks = stored_documents(vector_store)
+    assert len(chunks) == 13
+
+    results = hybrid_search(vector_store, "INV-4471", k=2, keyword_index=BM25([c.page_content for c in chunks]), chunks=chunks)
+    assert len(results) == 2
+    assert any(doc.metadata["source"] == "billing.txt" for doc in results)

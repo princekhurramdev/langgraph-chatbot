@@ -9,6 +9,7 @@ from pathlib import Path
 from langgraph.checkpoint.sqlite import SqliteSaver
 
 DEFAULT_TITLE = "New chat"
+UPDATABLE_FIELDS = ("title", "mode", "model", "instructions")
 
 
 class ChatStore:
@@ -27,9 +28,14 @@ class ChatStore:
                     mode TEXT NOT NULL,
                     model TEXT NOT NULL,
                     created_at REAL NOT NULL,
-                    updated_at REAL NOT NULL
+                    updated_at REAL NOT NULL,
+                    instructions TEXT NOT NULL DEFAULT ''
                 )"""
             )
+            # Databases created before custom instructions existed get the column added.
+            columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(chats)")}
+            if "instructions" not in columns:
+                self._conn.execute("ALTER TABLE chats ADD COLUMN instructions TEXT NOT NULL DEFAULT ''")
 
         self.checkpointer = SqliteSaver(sqlite3.connect(db_path, check_same_thread=False))
         self.checkpointer.setup()
@@ -44,7 +50,7 @@ class ChatStore:
             row = self._conn.execute("SELECT * FROM chats WHERE id = ?", (chat_id,)).fetchone()
         return dict(row) if row else None
 
-    def create(self, mode, model, title=DEFAULT_TITLE):
+    def create(self, mode, model, title=DEFAULT_TITLE, instructions=""):
         now = time.time()
         chat = {
             "id": str(uuid.uuid4()),
@@ -53,17 +59,18 @@ class ChatStore:
             "model": model,
             "created_at": now,
             "updated_at": now,
+            "instructions": instructions,
         }
         with self._lock, self._conn:
             self._conn.execute(
-                "INSERT INTO chats (id, title, mode, model, created_at, updated_at) "
-                "VALUES (:id, :title, :mode, :model, :created_at, :updated_at)",
+                "INSERT INTO chats (id, title, mode, model, created_at, updated_at, instructions) "
+                "VALUES (:id, :title, :mode, :model, :created_at, :updated_at, :instructions)",
                 chat,
             )
         return chat
 
     def update(self, chat_id, **fields):
-        allowed = {key: value for key, value in fields.items() if key in ("title", "mode", "model")}
+        allowed = {key: value for key, value in fields.items() if key in UPDATABLE_FIELDS}
         allowed["updated_at"] = time.time()
         assignments = ", ".join(f"{key} = :{key}" for key in allowed)
         with self._lock, self._conn:
@@ -74,3 +81,14 @@ class ChatStore:
         with self._lock, self._conn:
             self._conn.execute("DELETE FROM chats WHERE id = ?", (chat_id,))
         self.checkpointer.delete_thread(chat_id)
+
+    def delete_threads(self, prefix):
+        """Delete every checkpointed thread whose id starts with `prefix` (e.g. finished news runs)."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT DISTINCT thread_id FROM checkpoints WHERE substr(thread_id, 1, ?) = ?",
+                (len(prefix), prefix),
+            ).fetchall()
+        for row in rows:
+            self.checkpointer.delete_thread(row["thread_id"])
+        return len(rows)

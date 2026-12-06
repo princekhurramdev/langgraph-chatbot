@@ -31,7 +31,7 @@ def load_file(name: str, data: bytes) -> list[Document]:
 
 
 def load_files(files) -> list[Document]:
-    """Load (name, bytes) pairs, e.g. from Streamlit's file_uploader."""
+    """Load (name, bytes) pairs, e.g. from the upload endpoint."""
     documents = []
     for name, data in files:
         documents.extend(load_file(name, data))

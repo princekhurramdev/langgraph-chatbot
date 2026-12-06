@@ -1,3 +1,5 @@
+from datetime import date
+
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.types import Command
@@ -26,8 +28,13 @@ def build(model, tavily, tmp_path, review_news=True):
     ).setup_graph("AI News")
 
 
-def news_input(frequency):
-    return {"messages": [HumanMessage(frequency)], "frequency": frequency}
+def news_input(frequency, topic=""):
+    return {"messages": [HumanMessage(frequency)], "frequency": frequency, "topic": topic}
+
+
+def saved_file(news_dir, frequency):
+    """Where today's summary for a frequency is saved."""
+    return news_dir / frequency / f"{date.today().isoformat()}.md"
 
 
 def test_review_then_save_writes_edited_summary(make_model, config, tmp_path):
@@ -38,12 +45,12 @@ def test_review_then_save_writes_edited_summary(make_model, config, tmp_path):
     payload = pending_interrupt(graph, config)
     assert payload == {"type": "news_review", "frequency": "weekly", "summary": "### 2026-12-04\n- draft"}
     assert tavily.calls[0]["time_range"] == "w" and tavily.calls[0]["days"] == 7
-    assert not (tmp_path / "weekly_summary.md").exists()  # nothing saved before review
+    assert not saved_file(tmp_path, "weekly").exists()  # nothing saved before review
 
     result = graph.invoke(Command(resume={"action": "save", "summary": "edited ✓ summary"}), config)
-    saved = (tmp_path / "weekly_summary.md").read_text(encoding="utf-8")
+    saved = saved_file(tmp_path, "weekly").read_text(encoding="utf-8")
     assert saved == "# Weekly AI News Summary\n\nedited ✓ summary\n"
-    assert result["status"] == "saved"
+    assert result["status"] == "saved" and result["entry"] == date.today().isoformat()
 
 
 def test_discard_writes_nothing(make_model, config, tmp_path):
@@ -59,7 +66,7 @@ def test_without_review_saves_directly_and_creates_folder(make_model, config, tm
     graph = build(make_model(AIMessage("summary")), FakeTavily(ARTICLES), out_dir, review_news=False)
     result = graph.invoke(news_input("monthly"), config)
     assert result["status"] == "saved"
-    assert (out_dir / "monthly_summary.md").exists()
+    assert saved_file(out_dir, "monthly").exists()
 
 
 def test_empty_results_skip_the_llm(make_model, config, tmp_path):
@@ -102,3 +109,42 @@ def test_article_pictures_are_passed_to_the_summary(monkeypatch, make_model, con
     graph.invoke(news_input("daily"), config)
     state = graph.get_state(config).values
     assert state["news_data"][0]["image"] == "https://cdn.example.com/pic.jpg"
+
+
+def test_custom_topic_is_searched_and_noted_in_the_file(make_model, config, tmp_path):
+    tavily = FakeTavily(ARTICLES)
+    graph = build(make_model(AIMessage("summary")), tavily, tmp_path, review_news=False)
+    graph.invoke(news_input("daily", topic="  AI in   healthcare "), config)
+    assert tavily.calls[0]["query"] == "AI in healthcare"
+    assert "_Topic: AI in healthcare_" in saved_file(tmp_path, "daily").read_text(encoding="utf-8")
+
+
+def test_blank_topic_uses_the_default(make_model, config, tmp_path):
+    from src.langgraphagenticai.nodes.ai_news_node import DEFAULT_NEWS_TOPIC
+
+    tavily = FakeTavily(ARTICLES)
+    graph = build(make_model(AIMessage("summary")), tavily, tmp_path, review_news=False)
+    graph.invoke(news_input("daily"), config)
+    assert tavily.calls[0]["query"] == DEFAULT_NEWS_TOPIC
+    assert "_Topic:" not in saved_file(tmp_path, "daily").read_text(encoding="utf-8")
+
+
+def test_archive_lists_entries_and_migrates_legacy_files(tmp_path):
+    import os
+
+    from src.langgraphagenticai.news_archive import entry_path, list_entries, migrate_legacy_files
+
+    for entry in ("2026-12-01", "2026-12-03"):
+        path = entry_path(tmp_path, "daily", entry)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x", encoding="utf-8")
+    legacy = tmp_path / "weekly_summary.md"
+    legacy.write_text("old weekly", encoding="utf-8")
+
+    assert list_entries(tmp_path, "daily") == ["2026-12-03", "2026-12-01"]
+    moved = migrate_legacy_files(tmp_path, ("daily", "weekly"))
+    assert not legacy.exists() and len(moved) == 1
+    assert list_entries(tmp_path, "weekly") == [moved[0].stem]
+    assert moved[0].read_text(encoding="utf-8") == "old weekly"
+    with pytest.raises(ValueError):
+        entry_path(tmp_path, "daily", "../secret")

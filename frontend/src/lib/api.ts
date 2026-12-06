@@ -7,6 +7,7 @@ export interface Chat {
   model: string
   created_at: number
   updated_at: number
+  instructions: string
 }
 
 export interface Config {
@@ -14,6 +15,7 @@ export interface Config {
   modes: { id: Mode; label: string; description: string }[]
   upload_types: string[]
   keys: { openai: boolean; tavily: boolean }
+  news_default_topic: string
 }
 
 export interface Source {
@@ -63,6 +65,10 @@ export interface ChatHistory {
 
 export interface NewsFile {
   frequency: string
+  /** The date (YYYY-MM-DD) of the summary shown, or null if none is saved. */
+  entry: string | null
+  /** Every saved date for this frequency, newest first. */
+  entries: string[]
   markdown: string | null
   updated_at: number | null
 }
@@ -91,8 +97,9 @@ const json = (method: string, body: unknown): RequestInit => ({
 export const api = {
   config: () => request<Config>('/api/config'),
   chats: () => request<Chat[]>('/api/chats'),
-  createChat: (mode: Mode, model: string) => request<Chat>('/api/chats', json('POST', { mode, model })),
-  updateChat: (id: string, fields: Partial<Pick<Chat, 'title' | 'mode' | 'model'>>) =>
+  createChat: (mode: Mode, model: string, instructions = '') =>
+    request<Chat>('/api/chats', json('POST', { mode, model, instructions })),
+  updateChat: (id: string, fields: Partial<Pick<Chat, 'title' | 'mode' | 'model' | 'instructions'>>) =>
     request<Chat>(`/api/chats/${id}`, json('PATCH', fields)),
   deleteChat: (id: string) => request<void>(`/api/chats/${id}`, { method: 'DELETE' }),
   history: (id: string) => request<ChatHistory>(`/api/chats/${id}/messages`),
@@ -104,7 +111,10 @@ export const api = {
       body: form,
     })
   },
-  news: (frequency: string) => request<NewsFile>(`/api/news/${frequency}`),
+  removeDocument: (id: string, name: string) =>
+    request<{ documents: string[] }>(`/api/chats/${id}/documents/${encodeURIComponent(name)}`, { method: 'DELETE' }),
+  news: (frequency: string, entry?: string | null) =>
+    request<NewsFile>(`/api/news/${frequency}${entry ? `?entry=${encodeURIComponent(entry)}` : ''}`),
   resumeNews: (runId: string, action: 'save' | 'discard', summary?: string) =>
     request<{ status: string; frequency: string }>(`/api/news/runs/${runId}/resume`, json('POST', { action, summary })),
 }

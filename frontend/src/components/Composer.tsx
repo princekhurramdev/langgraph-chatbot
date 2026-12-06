@@ -1,4 +1,4 @@
-import { ArrowUp, Check, FileText, LayoutGrid, Link2, Loader2, Mic, SlidersHorizontal, Square } from 'lucide-react'
+import { ArrowUp, Check, FileText, LayoutGrid, Link2, Loader2, Mic, SlidersHorizontal, Square, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { Config, Mode } from '../lib/api'
 import { cn } from '../lib/utils'
@@ -22,6 +22,7 @@ interface ComposerProps {
   documents: string[]
   uploading: string[]
   onFiles: (files: File[]) => void
+  onRemoveDocument: (name: string) => void
   tall?: boolean
 }
 
@@ -94,7 +95,20 @@ export function Composer(props: ComposerProps) {
             <span key={chip.name + chip.uploading} className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface-2/60 px-2.5 py-1 text-xs">
               {chip.uploading ? <Loader2 className="size-3.5 animate-spin" /> : <FileText className="size-3.5 text-accent" />}
               <span className="max-w-48 truncate">{chip.name}</span>
-              {chip.uploading && <span className="text-faint">indexing…</span>}
+              {chip.uploading ? (
+                <span className="text-faint">indexing…</span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => props.onRemoveDocument(chip.name)}
+                  disabled={busy}
+                  className="-mr-1 rounded p-0.5 text-faint transition-colors hover:bg-surface hover:text-fg disabled:opacity-40"
+                  title={`Remove ${chip.name} from this chat`}
+                  aria-label={`Remove ${chip.name}`}
+                >
+                  <X className="size-3" />
+                </button>
+              )}
             </span>
           ))}
         </div>

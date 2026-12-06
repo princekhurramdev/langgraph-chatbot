@@ -1,4 +1,5 @@
 import json
+from datetime import date
 
 import pytest
 from fastapi.testclient import TestClient
@@ -11,6 +12,15 @@ from src.langgraphagenticai.api.services import AppServices
 from src.langgraphagenticai.api.store import ChatStore
 from tests.conftest import FakeChatModel, tool_call_message
 from tests.test_ai_news import ARTICLES, FakeTavily
+
+
+TODAY = date.today().isoformat()
+
+
+def news_threads(client):
+    store = client.app.state.services.store
+    rows = store._conn.execute("SELECT DISTINCT thread_id FROM checkpoints WHERE thread_id LIKE 'news-%'").fetchall()
+    return [row[0] for row in rows]
 
 
 def parse_sse(text):
@@ -169,8 +179,11 @@ def test_news_review_save_and_discard(make_client):
     assert client.get("/api/news/daily").json()["markdown"] is None
 
     saved = client.post(f"/api/news/runs/{run_id}/resume", json={"action": "save", "summary": "edited"}).json()
-    assert saved == {"status": "saved", "frequency": "daily"}
-    assert client.get("/api/news/daily").json()["markdown"] == "# Daily AI News Summary\n\nedited\n"
+    assert saved == {"status": "saved", "frequency": "daily", "entry": TODAY}
+    news = client.get("/api/news/daily").json()
+    assert news["markdown"] == "# Daily AI News Summary\n\nedited\n"
+    assert news["entry"] == TODAY and news["entries"] == [TODAY]
+    assert news_threads(client) == []  # the finished run's saved state was deleted
 
     events = parse_sse(client.post("/api/news/runs", json={"frequency": "weekly"}).text)
     run_id = events[0][1]["run_id"]
@@ -197,3 +210,88 @@ def test_missing_keys_return_clear_error(make_client):
     chat = new_chat(client)
     response = client.post(f"/api/chats/{chat['id']}/messages", json={"content": "hi"})
     assert response.status_code == 400 and "OPENAI_API_KEY" in response.json()["detail"]
+
+
+def test_custom_instructions_are_saved_and_sent_to_the_model(make_client, monkeypatch):
+    client = make_client(AIMessage("ok"))
+    chat = new_chat(client)
+    updated = client.patch(f"/api/chats/{chat['id']}", json={"instructions": "Always answer in Urdu."}).json()
+    assert updated["instructions"] == "Always answer in Urdu."
+    assert client.patch(f"/api/chats/{chat['id']}", json={"instructions": "x" * 4001}).status_code == 422
+
+    seen = []
+    original = FakeChatModel._stream
+
+    def recording_stream(self, messages, *args, **kwargs):
+        seen.append(messages)
+        yield from original(self, messages, *args, **kwargs)
+
+    monkeypatch.setattr(FakeChatModel, "_stream", recording_stream)
+    client.post(f"/api/chats/{chat['id']}/messages", json={"content": "hi"})
+    system = seen[0][0]
+    assert system.type == "system" and "Always answer in Urdu." in system.content
+
+
+def test_a_running_chat_rejects_a_second_message(make_client):
+    client = make_client(AIMessage("first"), AIMessage("second"))
+    chat = new_chat(client)
+    locks = client.app.state.chat_locks
+    token = locks.acquire(chat["id"])  # pretend another tab is mid-answer
+    response = client.post(f"/api/chats/{chat['id']}/messages", json={"content": "hi"})
+    assert response.status_code == 409 and "still answering" in response.json()["detail"]
+    assert client.delete(f"/api/chats/{chat['id']}").status_code == 409
+
+    locks.release(chat["id"], token)
+    events = parse_sse(client.post(f"/api/chats/{chat['id']}/messages", json={"content": "hi"}).text)
+    assert "".join(d["text"] for e, d in events if e == "token") == "first"
+    assert not locks.is_running(chat["id"])  # released when the stream ended
+
+
+def test_news_topic_history_and_cleanup_without_review(make_client):
+    client = make_client(AIMessage("### 2026-12-04\n- story"))
+    tavily = client.app.state.services.tavily_client
+    events = parse_sse(client.post("/api/news/runs", json={"frequency": "weekly", "review": False, "topic": "AI chips"}).text)
+    assert ("saved", {"frequency": "weekly", "entry": TODAY}) in events
+    assert tavily.calls[-1]["query"] == "AI chips"
+    assert news_threads(client) == []
+
+    news = client.get("/api/news/weekly").json()
+    assert news["entries"] == [TODAY] and "_Topic: AI chips_" in news["markdown"]
+    assert client.get(f"/api/news/weekly?entry={TODAY}").json()["markdown"] == news["markdown"]
+    assert client.get("/api/news/weekly?entry=2020-01-01").json()["markdown"] is None
+    assert client.get("/api/news/weekly?entry=../../etc").status_code == 400
+    assert "news_default_topic" in client.get("/api/config").json()
+
+
+def test_leftover_news_runs_are_removed_at_startup(make_client):
+    client = make_client(AIMessage("draft"))
+    client.post("/api/news/runs", json={"frequency": "daily"})  # paused for review, never answered
+    assert len(news_threads(client)) == 1
+    restarted = make_client()
+    assert news_threads(restarted) == []
+
+
+def test_remove_one_document(make_client):
+    client = make_client()
+    chat = new_chat(client, "docs")
+    url = f"/api/chats/{chat['id']}/documents"
+    client.post(url, files=[("files", ("a.txt", b"Alpha facts.", "text/plain")), ("files", ("b.txt", b"Beta facts.", "text/plain"))])
+
+    assert client.delete(f"{url}/a.txt").json() == {"documents": ["b.txt"]}
+    services = client.app.state.services
+    store, _ = services.get_index(chat["id"])
+    assert {doc.metadata["source"] for doc in store.docstore._dict.values()} == {"b.txt"}
+    assert client.delete(f"{url}/missing.txt").status_code == 404
+
+    assert client.delete(f"{url}/b.txt").json() == {"documents": []}
+    assert services.get_index(chat["id"]) == (None, None)
+    assert client.get(f"/api/chats/{chat['id']}/messages").json()["documents"] == []
+
+
+def test_caches_are_bounded(make_client):
+    client = make_client()
+    services = client.app.state.services
+    services.max_cached_graphs = 2
+    for ask, review in ((True, True), (False, True), (True, False)):
+        services.graph("Basic Chatbot", "fake-model", ask_before_search=ask, review_news=review)
+    assert len(services._graphs) == 2

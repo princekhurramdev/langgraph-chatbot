@@ -1,4 +1,4 @@
-"""Split documents into chunks and index them in an in-memory FAISS store."""
+"""Split documents into chunks and index them in a FAISS store."""
 
 from langchain_community.vectorstores import FAISS
 from langchain_text_splitters import RecursiveCharacterTextSplitter
