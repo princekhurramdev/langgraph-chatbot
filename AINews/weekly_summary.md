@@ -1,22 +1,57 @@
 # Weekly AI News Summary
 
-### 2026-09-24
-- [Pakistan urged the UN Security Council to prevent artificial intelligence from becoming another front in the arms race, calling for transparency, restraint and international cooperation.](https://www.dawn.com/news/2032319)
-- [Anthropic CEO Dario Amodei and other AI leaders urged caution at the UN, warning that increasingly autonomous systems could pose risks to humanity and pledging to slow development when necessary.](https://www.france24.com/en/americas/20260923-ai-leaders-urge-caution-at-un-with-anthropic-chief-pledging-to-slow-down)
+### 2026-12-05
 
-### 2026-09-23
-- [OpenAI, Anthropic and Hugging Face executives briefed the UN Security Council on the risks of self-improving AI, with OpenAI advocating global benchmarks for capabilities and safety safeguards.](https://www.reuters.com/business/ai-leaders-brief-un-amid-warnings-technology-could-slip-beyond-human-control-2026-09-23)
-- [The UN Security Council examined AI抯 potential benefits and catastrophic risks, while Pakistan called for guardrails against miscalculation and China promoted inclusive global AI cooperation.](https://press.un.org/en/sc/16462.doc.htm)
+#### Pakistan to fund AI and IT studies for 1,000 students in Russia
 
-### 2026-09-22
-- [Twenty countries proposed common AI safety standards, incident reporting and a possible international oversight body, although the United States and China did not sign the declaration.](https://www.aljazeera.com/economy/2026/9/22/20-countries-propose-global-oversight-body-to-manage-ai-dangers)
+![Pakistan to fund AI and IT studies for 1,000 students in Russia](https://thediplomaticinsight.com/wp-content/uploads/0-346.webp)
 
-### 2026-09-21
-- [China抯 MAZU AI weather-warning platform has been deployed in seven countries and offers cloud services in more than 40, supporting climate resilience across the Global South.](https://www.chinadaily.com.cn/a/202609/21/WS6ab09ba8e4b06d4aa055f3b3.html)
-- [UN General Assembly discussions highlighted global crises and growing concerns about artificial intelligence alongside wars, humanitarian emergencies and geopolitical tensions.](https://aa.com.tr/en/live-blog/unga-2026-global-crises-dominate-general-debate/6418)
+Pakistan will send 1,000 students to study artificial intelligence and information technology at Russia鈥檚 ITMO University, with the government covering their educational expenses. The agreement was signed during Prime Minister Shehbaz Sharif鈥檚 visit to Russia. It is part of a wider effort to deepen ties between the countries, which exchanged 16 agreements and memorandums of understanding during the visit.
 
-### 2026-09-20
-- [Rapid advances toward autonomous, self-improving AI models are intensifying concerns about technology-driven crime, security risks and the need for stronger international safeguards.](https://evrimagaci.org/gpt/ai-selfimprovement-and-techdriven-crime-reshape-global-security-545705)
+[Read more 路 The Diplomatic Insight](https://thediplomaticinsight.com/pakistan-to-send-1000-students-russia-ai)
 
-### 2026-09-18
-- [The United States and China are pursuing competing AI strategies, with Washington prioritizing frontier computing and Beijing promoting cheaper open-source models, making cooperation on global AI safety difficult but necessary.](https://www.fastcompany.com/91609547/global-ai-safety-hinging-u-s-china-cooperation-except-they-see-each-other-problem)
+#### Pakistan begins building a framework for responsible AI in public administration
+
+![Pakistan begins building a framework for responsible AI in public administration](https://dailytimes.com.pk/assets/uploads/2026/01/no-pic-123-10.jpg)
+
+Pakistan has begun establishing an institutional framework for digital transformation and responsible artificial intelligence, the article reports. It says the federal cabinet approved a measure, but the supplied text ends before specifying what was approved. The article frames the effort as part of the future of public administration.
+
+[Read more 路 Daily Times](https://dailytimes.com.pk/1591449/artificial-intelligence-and-the-future-of-public-administration)
+
+### 2026-12-04
+
+### 2026-12-03
+
+#### Midrar Corp says Pakistan trails other countries in AI adoption
+
+![Midrar Corp says Pakistan trails other countries in AI adoption](https://static.cdninstagram.com/rsrc.php/v4/yD/r/R0fBIMurK8v.png)
+
+Midrar Corp鈥檚 post says AI adoption is 73.3% in the UAE, 64.3% in Singapore and 49.9% in the United States, compared with 11.9% in Pakistan. It presents Pakistan鈥檚 lower figure as both a challenge and an opportunity for people who learn to use AI. The post encourages students, freelancers, business owners and professionals to build AI skills.
+
+[Read more 路 Instagram](https://www.instagram.com/p/DgfPsORCarN)
+
+#### GTV News video warns of cybersecurity threats from AI
+
+GTV News published a video whose title says AI鈥檚 growing power raises major cybersecurity threats. The description lists AI security risks, cyber threats, data protection and privacy among its topics. It does not identify a specific incident or provide further details about the threats.
+
+[Read more 路 YouTube](https://www.youtube.com/watch?v=kT1wOxG999o)
+
+### 2026-12-02
+
+#### LUMS to establish Global Edge AI Lab with Gates Foundation grant
+
+![LUMS to establish Global Edge AI Lab with Gates Foundation grant](https://www.nation.com.pk/digital_images/large/2026-12-02/pakistan-lead-global-initiative-developing-ai-solutions-health-education-1796223526-6243.jpeg)
+
+Lahore University of Management Sciences has received a four-year, multi-million-dollar Gates Foundation grant to establish the Global Edge AI Lab. The lab will develop and test AI for healthcare and education in settings with unreliable internet, electricity and computing facilities, including on affordable devices used by frontline workers and teachers. It will connect Pakistan with partner institutions in Africa and assess AI applications against local languages, devices and needs.
+
+[Read more 路 The Nation](https://www.nation.com.pk/02-Dec-2026/pakistan-lead-global-initiative-developing-ai-solutions-health-education)
+
+### 2026-11-29
+
+#### Iftikhar Ali Malik says AI and IT can support Pakistan鈥檚 economic growth
+
+![Iftikhar Ali Malik says AI and IT can support Pakistan鈥檚 economic growth](https://www.app.com.pk/wp-content/uploads/2026/11/1-262.jpeg)
+
+Iftikhar Ali Malik said AI and IT have important potential for Pakistan鈥檚 sustainable economic growth. He pointed to rapid advances in AI as creating opportunities to boost productivity, reduce operational costs and strengthen decision-making. The supplied article text ends as it begins to describe further opportunities.
+
+[Read more 路 Associated Press of Pakistan](https://www.app.com.pk/domestic/ai-it-potential-vital-for-pakistans-sustainable-economic-growth-iftikhar-ali-malik)

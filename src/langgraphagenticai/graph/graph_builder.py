@@ -1,95 +1,127 @@
-from langgraph.graph import StateGraph, START, END
-from src.langgraphagenticai.state.state import State
-from src.langgraphagenticai.nodes.basic_chatbot_node import BasicChatbotNode
-from src.langgraphagenticai.tools.search_tool import get_tools, create_tool_node
-from langgraph.prebuilt import ToolNode, tools_condition
-from src.langgraphagenticai.nodes.chatbot_with_tool_node import ChatbotWithToolNode
-from src.langgraphagenticai.nodes.ai_news_node import AINewsNode
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.prebuilt import tools_condition
+from tavily import TavilyClient
 
+from src.langgraphagenticai.nodes.ai_news_node import AINewsNode
+from src.langgraphagenticai.nodes.approval_node import approve_tool_calls
+from src.langgraphagenticai.nodes.basic_chatbot_node import BasicChatbotNode
+from src.langgraphagenticai.nodes.chatbot_with_tool_node import ChatbotWithToolNode
+from src.langgraphagenticai.paths import AINEWS_DIR
+from src.langgraphagenticai.rag.retriever_tool import DOCS_SYSTEM_PROMPT, create_retriever_tool
+from src.langgraphagenticai.state.state import NewsState, State
+from src.langgraphagenticai.tools.search_tool import create_tool_node, get_tools, web_system_prompt
 
 
 class GraphBuilder:
-    def __init__(self, model):
-        self.llm = model
-        self.graph_builder = StateGraph(State)
+    """Builds and compiles the graph for one use case.
 
+    Each build creates a fresh StateGraph, so use cases can use different
+    state schemas. Pass a shared checkpointer to keep memory across rebuilds.
+    `web_tools` and `tavily_client` can be injected (used by the tests).
+    """
+
+    def __init__(
+        self,
+        model,
+        *,
+        tavily_api_key=None,
+        vector_store=None,
+        ask_before_search=True,
+        review_news=True,
+        checkpointer=None,
+        web_tools=None,
+        tavily_client=None,
+        news_output_dir=AINEWS_DIR,
+    ):
+        self.llm = model
+        self.tavily_api_key = tavily_api_key
+        self.vector_store = vector_store
+        self.ask_before_search = ask_before_search
+        self.review_news = review_news
+        self.checkpointer = checkpointer
+        self.web_tools = web_tools
+        self.tavily_client = tavily_client
+        self.news_output_dir = news_output_dir
+
+    def _require_tavily_key(self):
+        if not self.tavily_api_key:
+            raise ValueError("A Tavily API key is required for this use case.")
+
+    def _tool_loop_graph(self, tools, system_prompt=None, require_approval=False):
+        """chatbot -> (approve_search) -> tools -> chatbot ... until no tool calls."""
+        graph = StateGraph(State)
+        graph.add_node("chatbot", ChatbotWithToolNode(self.llm, system_prompt).create_chatbot(tools))
+        graph.add_node("tools", create_tool_node(tools))
+        graph.add_edge(START, "chatbot")
+
+        if require_approval:
+            graph.add_node("approve_search", approve_tool_calls, destinations=("tools", "chatbot"))
+            graph.add_conditional_edges("chatbot", tools_condition, {"tools": "approve_search", END: END})
+        else:
+            graph.add_conditional_edges("chatbot", tools_condition)
+
+        graph.add_edge("tools", "chatbot")
+        return graph
 
     def basic_chatbot_build_graph(self):
-        """
-        Builds a basic chatbot graph using LangGraph.
-        This method initializes a chatbot node using the `BasicChatbotNode` class 
-        and integrates it into the graph. The chatbot node is set as both the 
-        entry and exit point of the graph.
-        """
-
-        self.basic_chatbot_node = BasicChatbotNode(self.llm)
-
-        self.graph_builder.add_node("chatbot", self.basic_chatbot_node.process)
-
-        self.graph_builder.add_edge(START,"chatbot")
-        self.graph_builder.add_edge("chatbot",END)
-
+        """START -> chatbot -> END"""
+        graph = StateGraph(State)
+        graph.add_node("chatbot", BasicChatbotNode(self.llm).process)
+        graph.add_edge(START, "chatbot")
+        graph.add_edge("chatbot", END)
+        return graph
 
     def chatbot_with_tools_build_graph(self):
-        """
-        Builds an advanced chatbot graph with tool integration.
-        This method creates a chatbot graph that includes both a chatbot node 
-        and a tool node. It defines tools, initializes the chatbot with tool 
-        capabilities, and sets up conditional and direct edges between nodes. 
-        The chatbot node is set as the entry point.
-        """
-        # define tool and tool node
-        tools = get_tools()
-        tool_node = create_tool_node(tools)
+        """Web search chatbot, optionally asking the user before each search."""
+        tools = self.web_tools
+        if tools is None:
+            self._require_tavily_key()
+            tools = get_tools(self.tavily_api_key)
+        return self._tool_loop_graph(tools, system_prompt=web_system_prompt, require_approval=self.ask_before_search)
 
-        # Define the llm
-        llm = self.llm
+    def chat_with_docs_build_graph(self):
+        """RAG chatbot: the LLM calls a retriever tool over the uploaded documents."""
+        if self.vector_store is None:
+            raise ValueError("Build a document index before using Chat with Docs.")
+        tools = [create_retriever_tool(self.vector_store)]
+        return self._tool_loop_graph(tools, system_prompt=DOCS_SYSTEM_PROMPT)
 
-        # define the chatbot node
-        obj_chatbot_with_node=ChatbotWithToolNode(llm)
-        chatbot_node=obj_chatbot_with_node.create_chatbot(tools)
+    def ai_news_build_graph(self):
+        """fetch_news -> summarize_news -> (review_summary) -> save_result"""
+        client = self.tavily_client
+        if client is None:
+            self._require_tavily_key()
+            client = TavilyClient(api_key=self.tavily_api_key)
+        node = AINewsNode(self.llm, client, output_dir=self.news_output_dir)
 
-        ## Add nodes
-        self.graph_builder.add_node("chatbot", chatbot_node)
-        self.graph_builder.add_node("tools",tool_node)
-        # Define conditional and direct edges
-        self.graph_builder.add_edge(START,"chatbot")
-        self.graph_builder.add_conditional_edges("chatbot",tools_condition)
-        self.graph_builder.add_edge("tools","chatbot")
+        graph = StateGraph(NewsState)
+        graph.add_node("fetch_news", node.fetch_news)
+        graph.add_node("summarize_news", node.summarize_news)
+        graph.add_node("save_result", node.save_result)
 
-    def ai_news_builder_graph(self):
-
-        ai_news_node = AINewsNode(self.llm)
-
-        # added the nodes
-        self.graph_builder.add_node("fetch_news", ai_news_node.fetch_news)
-        self.graph_builder.add_node("summarize_news",ai_news_node.summarize_news)
-        self.graph_builder.add_node("save_result", ai_news_node.save_result)
-
-        # added the edges
-        self.graph_builder.set_entry_point("fetch_news")
-        self.graph_builder.add_edge("fetch_news", "summarize_news")
-        self.graph_builder.add_edge("summarize_news", "save_result")
-        self.graph_builder.add_edge("save_result", END)
-
-
-
-
-
-
+        graph.add_edge(START, "fetch_news")
+        graph.add_edge("fetch_news", "summarize_news")
+        if self.review_news:
+            graph.add_node("review_summary", node.review_summary, destinations=("save_result", END))
+            graph.add_edge("summarize_news", "review_summary")
+        else:
+            graph.add_edge("summarize_news", "save_result")
+        graph.add_edge("save_result", END)
+        return graph
 
     def setup_graph(self, usecase: str):
         """
-        Sets up the graph for the selected use case.
+        Sets up and compiles the graph for the selected use case.
         """
-        if usecase == "Basic Chatbot":
-            self.basic_chatbot_build_graph()
-        if usecase == "Chatbot with Web":
-            self.chatbot_with_tools_build_graph()
-        if usecase == "AI News":
-                    self.ai_news_builder_graph()
+        builders = {
+            "Basic Chatbot": self.basic_chatbot_build_graph,
+            "Chatbot with Web": self.chatbot_with_tools_build_graph,
+            "AI News": self.ai_news_build_graph,
+            "Chat with Docs": self.chat_with_docs_build_graph,
+        }
+        if usecase not in builders:
+            raise ValueError(f"Unknown use case: {usecase}")
 
-        checkpointer = InMemorySaver()
-
-        return self.graph_builder.compile(checkpointer=checkpointer)
+        graph = builders[usecase]()
+        return graph.compile(checkpointer=self.checkpointer or InMemorySaver())

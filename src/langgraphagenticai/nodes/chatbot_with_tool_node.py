@@ -1,29 +1,22 @@
+from langchain_core.messages import SystemMessage
+
 from src.langgraphagenticai.state.state import State
 
 
 class ChatbotWithToolNode:
     """
     Chatbot logic enhanced with tool integration.
+    Used by both "Chatbot with Web" (Tavily) and "Chat with Docs" (retriever).
     """
-    def __init__(self,model):
+
+    def __init__(self, model, system_prompt=None):
+        # system_prompt: a string, or a function returning one (e.g. to include today's date)
         self.llm = model
-
-    def process(self, state: State) -> dict:
-        """
-        Processes the input state and generates a response with tool integration.
-        """
-        user_input = state["messages"][-1] if state["messages"] else ""
-        llm_response = self.llm.invoke([{"role": "user", "content": user_input}])
-
-        # Simulate tool-specific logic
-        tools_response = f"Tool integration for: '{user_input}'"
-
-        return {"messages": [llm_response, tools_response]}
-
+        self.system_prompt = system_prompt
 
     def create_chatbot(self, tools):
         """
-        Returns a chatbot node function.
+        Returns a chatbot node function with the tools bound to the LLM.
         """
         llm_with_tools = self.llm.bind_tools(tools)
 
@@ -31,6 +24,10 @@ class ChatbotWithToolNode:
             """
             Chatbot logic for processing the input state and returning a response.
             """
-            return {"messages": [llm_with_tools.invoke(state["messages"])]}
+            messages = state["messages"]
+            prompt = self.system_prompt() if callable(self.system_prompt) else self.system_prompt
+            if prompt:
+                messages = [SystemMessage(content=prompt), *messages]
+            return {"messages": [llm_with_tools.invoke(messages)]}
 
         return chatbot_node
