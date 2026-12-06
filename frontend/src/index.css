@@ -323,3 +323,67 @@ body {
     animation-duration: 4s;
   }
 }
+
+/* ---------- Login page ---------- */
+.login-backdrop {
+  background:
+    radial-gradient(ellipse 60% 50% at 80% 10%, var(--glow-1), transparent 70%),
+    radial-gradient(ellipse 55% 50% at 10% 95%, var(--glow-2), transparent 70%),
+    radial-gradient(ellipse 90% 55% at 50% -15%, var(--glow-2), transparent 75%);
+}
+
+/* Frosted card: the panel colour, see-through, over the glow */
+.glass-card {
+  background: color-mix(in srgb, var(--panel) 70%, transparent);
+  border: 1px solid color-mix(in srgb, var(--fg) 9%, transparent);
+  backdrop-filter: blur(26px) saturate(140%);
+  -webkit-backdrop-filter: blur(26px) saturate(140%);
+  box-shadow:
+    0 40px 90px -40px var(--glow-1),
+    0 20px 50px -30px rgba(0, 0, 0, 0.35),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+/* Soft purple spheres peeking out behind the card */
+.login-ball {
+  position: absolute;
+  border-radius: 9999px;
+  background: radial-gradient(circle at 32% 28%, #f3e3ff 0%, #c58af0 18%, #8a3fc4 45%, #3d1366 80%, #1d0a33 100%);
+  box-shadow: 0 0 60px rgba(168, 85, 247, 0.35);
+  animation: orb-float 7s ease-in-out infinite;
+}
+
+.login-gradient-text {
+  background: linear-gradient(90deg, #c084fc, var(--accent) 55%, #6d28d9);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.login-field {
+  display: flex;
+  height: 3rem;
+  align-items: center;
+  gap: 0.75rem;
+  border-radius: 0.75rem;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface) 85%, transparent);
+  padding: 0 1rem;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.login-field:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.login-input {
+  height: 100%;
+  min-width: 0;
+  flex: 1;
+  background: transparent;
+  font-size: 15px;
+  outline: none;
+}
+.login-input::placeholder {
+  color: var(--faint);
+}

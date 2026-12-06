@@ -32,7 +32,7 @@ def parse_sse(text):
 
 @pytest.fixture
 def make_client(tmp_path):
-    def _make(*responses, auto_title=False, db_name="app.db", searches=None, titles=()):
+    def _make(*responses, auto_title=False, db_name="app.db", searches=None, titles=(), signed_in=True):
         model = FakeChatModel(messages=iter(responses))
         title_model = FakeChatModel(messages=iter(titles))
         searches = searches if searches is not None else []
@@ -57,9 +57,23 @@ def make_client(tmp_path):
             tavily_client=FakeTavily(ARTICLES),
             auto_title=auto_title,
         )
-        return TestClient(create_app(services))
+        client = TestClient(create_app(services))
+        if signed_in:
+            sign_in(client)
+        return client
 
     return _make
+
+
+def sign_in(client, username="tester", password="correct horse"):
+    """Create the account on first use, otherwise log in to it."""
+    if client.get("/api/auth/status").json()["has_users"]:
+        response = client.post("/api/auth/login", json={"login": username, "password": password})
+        if response.status_code == 200:
+            return response.json()
+    response = client.post("/api/auth/register", json={"username": username, "password": password})
+    assert response.status_code == 201, response.text
+    return response.json()
 
 
 def new_chat(client, mode="chat"):

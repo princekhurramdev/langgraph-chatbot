@@ -6,17 +6,19 @@ Run (dev):  python -m uvicorn src.langgraphagenticai.api.server:create_app --fac
 import threading
 import uuid
 import weakref
+from typing import Annotated
 
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from langchain_core.messages import HumanMessage
 from langgraph.types import Command
 from pydantic import BaseModel, Field
 
 from src.langgraphagenticai.api import settings
+from src.langgraphagenticai.api.auth import SESSION_COOKIE, AuthStore, LoginThrottle
 from src.langgraphagenticai.api.chat_locks import ChatLocks
 from src.langgraphagenticai.api.services import AppServices, default_services
 from src.langgraphagenticai.api.store import DEFAULT_TITLE
@@ -48,6 +50,21 @@ MAX_UPLOAD_FILES = 20
 MAX_UPLOAD_MB = 25  # per file
 UPLOAD_READ_CHUNK = 1024 * 1024
 CHAT_BUSY = "This chat is still answering. Wait for it to finish, then try again."
+SIGN_IN_FIRST = "Sign in first."
+OPEN_API_PATHS = ("/api/auth/",)  # everything else under /api needs a signed-in user
+
+
+class Register(BaseModel):
+    username: str = Field(max_length=64)
+    email: str = Field(default="", max_length=254)
+    password: str = Field(max_length=400)
+    remember: bool = True
+
+
+class Login(BaseModel):
+    login: str = Field(min_length=1, max_length=254)  # username or email
+    password: str = Field(min_length=1, max_length=400)
+    remember: bool = False
 
 
 class CreateChat(BaseModel):
@@ -92,14 +109,30 @@ def create_app(services: AppServices | None = None) -> FastAPI:
     services = services or default_services()
     app = FastAPI(title="LangGraph AI Assistant")
     app.state.services = services
+    store = services.store
+    auth = AuthStore(store.db_path)
+    throttle = LoginThrottle()
+    app.state.auth = auth
+
+    # Added first, so it runs innermost: after the host check and CORS.
+    @app.middleware("http")
+    async def require_sign_in(request: Request, call_next):
+        path = request.url.path
+        if path.startswith("/api/") and not path.startswith(OPEN_API_PATHS) and request.method != "OPTIONS":
+            user = auth.user_for_token(request.cookies.get(SESSION_COOKIE))
+            if user is None:
+                return JSONResponse({"detail": SIGN_IN_FIRST}, status_code=401)
+            request.state.user = user
+        return await call_next(request)
+
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.ALLOWED_HOSTS)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
         allow_methods=["*"],
         allow_headers=["*"],
+        allow_credentials=True,
     )
-    store = services.store
     chat_locks = ChatLocks()
     app.state.chat_locks = chat_locks
     # Old one-file summaries move to AINews/{frequency}/YYYY-MM-DD.md; unfinished news runs are dropped.
@@ -107,11 +140,24 @@ def create_app(services: AppServices | None = None) -> FastAPI:
     store.delete_threads(NEWS_RUN_PREFIX)
 
     # ---------- helpers ----------
-    def get_chat_or_404(chat_id):
+    def signed_in_user(request: Request) -> dict:
+        user = getattr(request.state, "user", None)
+        if user is None:
+            raise HTTPException(401, SIGN_IN_FIRST)
+        return user
+
+    User = Annotated[dict, Depends(signed_in_user)]
+
+    def get_chat_or_404(chat_id, user):
         chat = store.get(chat_id)
-        if chat is None:
+        if chat is None or chat.get("user_id") != user["id"]:  # someone else's chat looks the same as no chat
             raise HTTPException(404, "Chat not found")
         return chat
+
+    def start_session(response, user, remember):
+        token, max_age = auth.create_session(user["id"], remember)
+        response.set_cookie(SESSION_COOKIE, token, max_age=max_age, httponly=True, samesite="lax", path="/")
+        return user
 
     def pick_model(model):
         model = model or services.models[0]
@@ -195,6 +241,46 @@ def create_app(services: AppServices | None = None) -> FastAPI:
     def usage_of(graph, config):
         return chat_usage(graph.get_state(config).values.get("messages", []), services.prices)
 
+    # ---------- accounts ----------
+    @app.get("/api/auth/status")
+    def auth_status():
+        return {"has_users": auth.count_users() > 0}
+
+    @app.get("/api/auth/me")
+    def me(request: Request):
+        user = auth.user_for_token(request.cookies.get(SESSION_COOKIE))
+        if user is None:
+            raise HTTPException(401, SIGN_IN_FIRST)
+        return user
+
+    @app.post("/api/auth/register", status_code=201)
+    def register(body: Register, response: Response):
+        first = auth.count_users() == 0
+        try:
+            user = auth.create_user(body.username, body.email, body.password)
+        except ValueError as error:
+            raise HTTPException(400, str(error)) from error
+        if first:  # chats from before accounts existed belong to the first account
+            store.claim_unowned(user["id"])
+        return start_session(response, user, body.remember)
+
+    @app.post("/api/auth/login")
+    def login(body: Login, response: Response):
+        wait = throttle.seconds_locked(body.login)
+        if wait:
+            raise HTTPException(429, f"Too many wrong passwords. Try again in {wait} seconds.")
+        user = auth.authenticate(body.login, body.password)
+        if user is None:
+            throttle.failed(body.login)
+            raise HTTPException(401, "Wrong username, email or password.")
+        throttle.succeeded(body.login)
+        return start_session(response, user, body.remember)
+
+    @app.post("/api/auth/logout", status_code=204)
+    def logout(request: Request, response: Response):
+        auth.delete_session(request.cookies.get(SESSION_COOKIE))
+        response.delete_cookie(SESSION_COOKIE, path="/")
+
     # ---------- config ----------
     @app.get("/api/config")
     def get_config():
@@ -208,18 +294,18 @@ def create_app(services: AppServices | None = None) -> FastAPI:
 
     # ---------- chats ----------
     @app.get("/api/chats")
-    def list_chats():
-        return store.list()
+    def list_chats(user: User):
+        return store.list(user["id"])
 
     @app.post("/api/chats", status_code=201)
-    def create_chat(body: CreateChat):
+    def create_chat(body: CreateChat, user: User):
         if body.mode not in settings.CHAT_MODES:
             raise HTTPException(400, f"Unknown mode: {body.mode}")
-        return store.create(body.mode, pick_model(body.model), instructions=body.instructions.strip())
+        return store.create(body.mode, pick_model(body.model), instructions=body.instructions.strip(), user_id=user["id"])
 
     @app.patch("/api/chats/{chat_id}")
-    def update_chat(chat_id: str, body: UpdateChat):
-        get_chat_or_404(chat_id)
+    def update_chat(chat_id: str, body: UpdateChat, user: User):
+        get_chat_or_404(chat_id, user)
         if body.mode is not None and body.mode not in settings.CHAT_MODES:
             raise HTTPException(400, f"Unknown mode: {body.mode}")
         if body.model is not None:
@@ -227,16 +313,16 @@ def create_app(services: AppServices | None = None) -> FastAPI:
         return store.update(chat_id, **body.model_dump(exclude_none=True))
 
     @app.delete("/api/chats/{chat_id}", status_code=204)
-    def delete_chat(chat_id: str):
-        get_chat_or_404(chat_id)
+    def delete_chat(chat_id: str, user: User):
+        get_chat_or_404(chat_id, user)
         if chat_locks.is_running(chat_id):
             raise HTTPException(409, CHAT_BUSY)
         store.delete(chat_id)
         services.delete_chat_data(chat_id)
 
     @app.get("/api/chats/{chat_id}/messages")
-    def get_messages(chat_id: str):
-        chat = get_chat_or_404(chat_id)
+    def get_messages(chat_id: str, user: User):
+        chat = get_chat_or_404(chat_id, user)
         messages, pending = read_thread(store.checkpointer, chat_id)
         return {
             "chat": chat,
@@ -247,8 +333,8 @@ def create_app(services: AppServices | None = None) -> FastAPI:
         }
 
     @app.post("/api/chats/{chat_id}/messages")
-    def send_message(chat_id: str, body: SendMessage):
-        chat = get_chat_or_404(chat_id)
+    def send_message(chat_id: str, body: SendMessage, user: User):
+        chat = get_chat_or_404(chat_id, user)
         model = pick_model(body.model or chat["model"])
         graph = chat_graph(chat, model, body.ask_before_search)
         config = chat_config(chat)
@@ -277,8 +363,8 @@ def create_app(services: AppServices | None = None) -> FastAPI:
         return stream(events(), on_finish=release)
 
     @app.post("/api/chats/{chat_id}/resume")
-    def resume_chat(chat_id: str, body: ResumeChat):
-        chat = get_chat_or_404(chat_id)
+    def resume_chat(chat_id: str, body: ResumeChat, user: User):
+        chat = get_chat_or_404(chat_id, user)
         model = pick_model(body.model or chat["model"])
         graph = chat_graph(chat, model, body.ask_before_search)
         config = chat_config(chat)
@@ -297,8 +383,8 @@ def create_app(services: AppServices | None = None) -> FastAPI:
         return stream(events(), on_finish=release)
 
     @app.post("/api/chats/{chat_id}/documents")
-    def upload_documents(chat_id: str, files: list[UploadFile] = File(...)):
-        chat = get_chat_or_404(chat_id)
+    def upload_documents(chat_id: str, user: User, files: list[UploadFile] = File(...)):
+        chat = get_chat_or_404(chat_id, user)
         if chat["mode"] != "docs":
             raise HTTPException(400, "Documents can only be added to Docs chats.")
         require_keys("Chat with Docs")
@@ -328,8 +414,8 @@ def create_app(services: AppServices | None = None) -> FastAPI:
         return bytes(data)
 
     @app.delete("/api/chats/{chat_id}/documents/{name}")
-    def remove_document(chat_id: str, name: str):
-        get_chat_or_404(chat_id)
+    def remove_document(chat_id: str, name: str, user: User):
+        get_chat_or_404(chat_id, user)
         if chat_locks.is_running(chat_id):
             raise HTTPException(409, CHAT_BUSY)
         try:

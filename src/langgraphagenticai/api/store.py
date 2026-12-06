@@ -16,6 +16,7 @@ class ChatStore:
     def __init__(self, db_path):
         db_path = Path(db_path)
         db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.db_path = db_path
 
         self._lock = threading.Lock()
         self._conn = sqlite3.connect(db_path, check_same_thread=False)
@@ -36,21 +37,31 @@ class ChatStore:
             columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(chats)")}
             if "instructions" not in columns:
                 self._conn.execute("ALTER TABLE chats ADD COLUMN instructions TEXT NOT NULL DEFAULT ''")
+            # Chats belong to an account; chats made before accounts existed have none until the first sign-up.
+            if "user_id" not in columns:
+                self._conn.execute("ALTER TABLE chats ADD COLUMN user_id TEXT")
 
         self.checkpointer = SqliteSaver(sqlite3.connect(db_path, check_same_thread=False))
         self.checkpointer.setup()
 
-    def list(self):
+    def list(self, user_id=None):
         with self._lock:
-            rows = self._conn.execute("SELECT * FROM chats ORDER BY updated_at DESC").fetchall()
+            rows = self._conn.execute(
+                "SELECT * FROM chats WHERE user_id IS ? ORDER BY updated_at DESC", (user_id,)
+            ).fetchall()
         return [dict(row) for row in rows]
+
+    def claim_unowned(self, user_id):
+        """Give every chat that has no account yet to this account. Returns how many moved."""
+        with self._lock, self._conn:
+            return self._conn.execute("UPDATE chats SET user_id = ? WHERE user_id IS NULL", (user_id,)).rowcount
 
     def get(self, chat_id):
         with self._lock:
             row = self._conn.execute("SELECT * FROM chats WHERE id = ?", (chat_id,)).fetchone()
         return dict(row) if row else None
 
-    def create(self, mode, model, title=DEFAULT_TITLE, instructions=""):
+    def create(self, mode, model, title=DEFAULT_TITLE, instructions="", user_id=None):
         now = time.time()
         chat = {
             "id": str(uuid.uuid4()),
@@ -60,11 +71,12 @@ class ChatStore:
             "created_at": now,
             "updated_at": now,
             "instructions": instructions,
+            "user_id": user_id,
         }
         with self._lock, self._conn:
             self._conn.execute(
-                "INSERT INTO chats (id, title, mode, model, created_at, updated_at, instructions) "
-                "VALUES (:id, :title, :mode, :model, :created_at, :updated_at, :instructions)",
+                "INSERT INTO chats (id, title, mode, model, created_at, updated_at, instructions, user_id) "
+                "VALUES (:id, :title, :mode, :model, :created_at, :updated_at, :instructions, :user_id)",
                 chat,
             )
         return chat

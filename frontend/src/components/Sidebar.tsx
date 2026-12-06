@@ -1,7 +1,7 @@
-import { ChevronDown, Ellipsis, FileText, Globe, MessageCircle, MessagesSquare, Newspaper, PanelLeft, Pencil, Plus, Trash2 } from 'lucide-react'
+import { ChevronDown, Ellipsis, FileText, Globe, LogOut, MessageCircle, MessagesSquare, Newspaper, PanelLeft, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { usePersistentState } from '../hooks/usePersistentState'
-import type { Chat, Mode } from '../lib/api'
+import type { Chat, Mode, User } from '../lib/api'
 import { cn } from '../lib/utils'
 import { OrbLogo } from './OrbLogo'
 import { Menu, MenuContent, MenuItem, MenuTrigger } from './ui'
@@ -17,6 +17,8 @@ interface SidebarProps {
   onRename: (id: string, title: string) => void
   onDelete: (id: string) => void
   onClose: () => void
+  user: User
+  onSignOut: () => void
 }
 
 const MODE_ICON: Record<Mode, typeof MessageCircle> = { chat: MessageCircle, web: Globe, docs: FileText }
@@ -86,6 +88,25 @@ export function Sidebar(props: SidebarProps) {
         ))}
       </div>
 
+      {/* Account */}
+      <div className="mt-2 flex items-center gap-2.5 border-t border-line px-1 pt-3">
+        <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-accent/15 text-sm font-semibold text-accent uppercase">
+          {props.user.username.slice(0, 1)}
+        </span>
+        <div className="min-w-0 flex-1 leading-tight">
+          <div className="truncate text-sm">{props.user.username}</div>
+          <div className="truncate text-xs text-faint">{props.user.email ?? 'Local account'}</div>
+        </div>
+        <button
+          type="button"
+          onClick={props.onSignOut}
+          className="rounded-md p-1.5 text-muted transition-colors hover:bg-surface hover:text-fg"
+          title="Sign out"
+          aria-label="Sign out"
+        >
+          <LogOut className="size-4" />
+        </button>
+      </div>
     </aside>
   )
 }

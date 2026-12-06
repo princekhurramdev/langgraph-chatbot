@@ -1,5 +1,22 @@
 export type Mode = 'chat' | 'web' | 'docs'
 
+export interface User {
+  id: string
+  username: string
+  email: string | null
+}
+
+/** Called when the server answers 401: the session ended (signed out elsewhere, expired, password reset). */
+let onSignedOut: () => void = () => {}
+export function setSignedOutHandler(handler: () => void) {
+  onSignedOut = handler
+}
+
+/** A 401 from anywhere but the sign-in endpoints means the session is gone. */
+function checkSession(url: string, status: number) {
+  if (status === 401 && !url.startsWith('/api/auth/')) onSignedOut()
+}
+
 export interface Chat {
   id: string
   title: string
@@ -84,6 +101,7 @@ export interface NewsFile {
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, init)
+  checkSession(url, response.status)
   if (!response.ok) throw new Error(await errorMessage(response))
   return (response.status === 204 ? undefined : await response.json()) as T
 }
@@ -104,6 +122,19 @@ const json = (method: string, body: unknown): RequestInit => ({
 })
 
 export const api = {
+  /** The signed-in user, or null when nobody is signed in. */
+  me: async () => {
+    const response = await fetch('/api/auth/me')
+    if (response.status === 401) return null
+    if (!response.ok) throw new Error(await errorMessage(response))
+    return (await response.json()) as User
+  },
+  authStatus: () => request<{ has_users: boolean }>('/api/auth/status'),
+  login: (login: string, password: string, remember: boolean) =>
+    request<User>('/api/auth/login', json('POST', { login, password, remember })),
+  register: (username: string, email: string, password: string, remember: boolean) =>
+    request<User>('/api/auth/register', json('POST', { username, email, password, remember })),
+  logout: () => request<void>('/api/auth/logout', { method: 'POST' }),
   config: () => request<Config>('/api/config'),
   chats: () => request<Chat[]>('/api/chats'),
   createChat: (mode: Mode, model: string, instructions = '') =>
@@ -122,6 +153,7 @@ export const api = {
       xhr.responseType = 'json'
       xhr.upload.onprogress = (event) => event.lengthComputable && onProgress?.(Math.round((event.loaded / event.total) * 100))
       xhr.onload = () => {
+        checkSession('/api/chats', xhr.status)
         if (xhr.status >= 200 && xhr.status < 300) return resolve(xhr.response)
         const detail = xhr.response?.detail
         reject(new Error(typeof detail === 'string' ? detail : `${xhr.status} ${xhr.statusText}`))
@@ -142,6 +174,7 @@ export type StreamHandler = (event: string, data: any) => void
 /** POST a JSON body and read the Server-Sent Events response, calling onEvent for each event. */
 export async function streamSSE(url: string, body: unknown, onEvent: StreamHandler, signal?: AbortSignal) {
   const response = await fetch(url, { ...json('POST', body), signal })
+  checkSession(url, response.status)
   if (!response.ok || !response.body) throw new Error(await errorMessage(response))
 
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()

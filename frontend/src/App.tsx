@@ -8,7 +8,7 @@ import { useChat } from './hooks/useChat'
 import { usePersistentState } from './hooks/usePersistentState'
 import { navigate, useRoute } from './hooks/useRoute'
 import { useTheme } from './hooks/useTheme'
-import { api, type Chat, type Item, type Mode } from './lib/api'
+import { api, type Chat, type Item, type Mode, type User } from './lib/api'
 import { cn } from './lib/utils'
 
 // The News page loads only when opened, keeping the first download smaller.
@@ -40,7 +40,7 @@ function exportMarkdown(title: string, items: Item[]) {
   URL.revokeObjectURL(url)
 }
 
-export default function App() {
+export default function App({ user, onSignOut }: { user: User; onSignOut: () => void }) {
   const route = useRoute()
   const queryClient = useQueryClient()
   const { theme, toggle: toggleTheme } = useTheme()
@@ -225,6 +225,8 @@ export default function App() {
       onRename={(id, title) => void handleRename(id, title)}
       onDelete={(id) => void handleDelete(id)}
       onClose={() => setSidebarOpen(false)}
+      user={user}
+      onSignOut={onSignOut}
     />
   )
 
