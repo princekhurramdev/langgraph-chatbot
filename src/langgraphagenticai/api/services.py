@@ -105,14 +105,28 @@ class AppServices:
     def _write_document_list(self, chat_id, names):
         (self._index_path(chat_id) / "files.json").write_text(json.dumps(names), encoding="utf-8")
 
+    @staticmethod
+    def _passage_ids(store, names):
+        """Ids of the passages in a FAISS store that came from any of the named files."""
+        return [doc_id for doc_id, doc in store.docstore._dict.items() if doc.metadata.get("source") in names]
+
     def add_documents(self, chat_id, files):
-        """Index (name, bytes) files into the chat's FAISS index. Returns (all_files, new_chunks)."""
+        """
+        Index (name, bytes) files into the chat's FAISS index. Returns (all_files, new_chunks).
+        A file with the same name as one already indexed replaces it (and within one upload, the last copy wins).
+        """
+        files = list({name: (name, data) for name, data in files}.values())
         new_store, chunk_count = build_vector_store(load_files(files), self.embeddings_factory())
         with self._lock:
             existing, _ = self.get_index(chat_id)
             if existing is not None:
-                existing.merge_from(new_store)
-                new_store = existing
+                replaced = self._passage_ids(existing, {name for name, _ in files})
+                if len(replaced) < len(existing.docstore._dict):
+                    if replaced:
+                        existing.delete(replaced)
+                    existing.merge_from(new_store)
+                    new_store = existing
+                # else: every old passage is being replaced, so the new index stands alone
 
             path = self._index_path(chat_id)
             path.mkdir(parents=True, exist_ok=True)
@@ -133,7 +147,7 @@ class AppServices:
             if store is None or not remaining:
                 self.delete_chat_data(chat_id)
                 return []
-            ids = [doc_id for doc_id, doc in store.docstore._dict.items() if doc.metadata.get("source") == name]
+            ids = self._passage_ids(store, {name})
             if ids:
                 store.delete(ids)
             store.save_local(str(self._index_path(chat_id)))

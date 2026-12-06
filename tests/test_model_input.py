@@ -79,3 +79,49 @@ def test_basic_chatbot_sends_dated_system_prompt_instructions_and_trimmed_histor
     assert date.today().isoformat() in sent[0].content and "Be brief." in sent[0].content
     assert len(sent) - 1 < 11  # older turns were left out of the model input...
     assert len(graph.get_state(config).values["messages"]) == 12  # ...but the saved chat keeps them all
+
+
+def test_an_unanswered_tool_call_gets_a_placeholder_result():
+    """A run stopped between a tool call and its result must not break the next model call."""
+    messages = [
+        HumanMessage("search please"),
+        tool_call_message("search_documents", {"query": "x"}),
+        HumanMessage("never mind, just say hi"),
+    ]
+    built = build_model_input(messages)
+    assert [type(m) for m in built] == [HumanMessage, AIMessage, ToolMessage, HumanMessage]
+    assert built[2].tool_call_id == "call_1" and built[2].name == "search_documents"
+    assert messages[2].content == "never mind, just say hi" and len(messages) == 3  # saved history untouched
+
+
+def test_answered_tool_calls_are_left_alone():
+    messages = [
+        HumanMessage("search please"),
+        tool_call_message("tavily_search", {"query": "x"}),
+        ToolMessage("result", tool_call_id="call_1", name="tavily_search"),
+        AIMessage("answer"),
+    ]
+    assert build_model_input(messages) == messages
+
+
+def test_a_chat_stopped_before_its_tool_ran_still_answers(config):
+    """Simulates Stop after the chatbot asked for a tool but before the tool node ran."""
+    model = RecordingModel()
+    from langchain_core.tools import tool
+
+    @tool("tavily_search")
+    def fake_search(query: str) -> str:
+        """Fake web search."""
+        return "result"
+
+    graph = GraphBuilder(model, web_tools=[fake_search], ask_before_search=False).setup_graph("Chatbot with Web")
+    graph.update_state(
+        config,
+        {"messages": [HumanMessage("search please"), tool_call_message("tavily_search", {"query": "x"})]},
+        as_node="chatbot",
+    )
+    graph.invoke({"messages": [HumanMessage("just say hi")]}, config)
+
+    sent = model.calls[-1]
+    tool_ids = {m.tool_call_id for m in sent if isinstance(m, ToolMessage)}
+    assert tool_ids == {"call_1"}

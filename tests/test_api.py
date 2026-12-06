@@ -295,3 +295,27 @@ def test_caches_are_bounded(make_client):
     for ask, review in ((True, True), (False, True), (True, False)):
         services.graph("Basic Chatbot", "fake-model", ask_before_search=ask, review_news=review)
     assert len(services._graphs) == 2
+
+
+def test_uploading_a_file_again_replaces_its_old_passages(make_client):
+    client = make_client()
+    chat = new_chat(client, "docs")
+    url = f"/api/chats/{chat['id']}/documents"
+    client.post(url, files=[("files", ("a.txt", b"Old alpha facts.", "text/plain")), ("files", ("b.txt", b"Beta facts.", "text/plain"))])
+    response = client.post(url, files=[("files", ("a.txt", b"New alpha facts.", "text/plain"))])
+
+    assert response.json()["documents"] == ["a.txt", "b.txt"]
+    store, _ = client.app.state.services.get_index(chat["id"])
+    texts = sorted(doc.page_content for doc in store.docstore._dict.values())
+    assert texts == ["Beta facts.", "New alpha facts."]
+
+
+def test_a_new_upload_that_replaces_every_file_still_works(make_client):
+    client = make_client()
+    chat = new_chat(client, "docs")
+    url = f"/api/chats/{chat['id']}/documents"
+    client.post(url, files=[("files", ("a.txt", b"Old alpha facts.", "text/plain"))])
+    client.post(url, files=[("files", ("a.txt", b"New alpha facts.", "text/plain"))])
+
+    store, _ = client.app.state.services.get_index(chat["id"])
+    assert [doc.page_content for doc in store.docstore._dict.values()] == ["New alpha facts."]
