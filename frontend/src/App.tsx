@@ -57,6 +57,7 @@ export default function App() {
   const [draftModel, setDraftModel] = useState('')
   const [askBeforeSearch, setAskBeforeSearch] = usePersistentState('ask-before-search', true)
   const [uploading, setUploading] = useState<string[]>([])
+  const [uploadProgress, setUploadProgress] = useState(0)
   // Instructions typed on the empty page are used when that chat is created.
   const [draftInstructions, setDraftInstructions] = useState('')
   const [editingInstructions, setEditingInstructions] = useState(false)
@@ -115,6 +116,7 @@ export default function App() {
   const handleFiles = async (files: File[]) => {
     try {
       setUploading(files.map((f) => f.name))
+      setUploadProgress(0)
       let id: string
       if (mode === 'docs' && chatId) {
         id = chatId
@@ -127,7 +129,7 @@ export default function App() {
         refreshChats()
         id = created.id
       }
-      const result = await api.uploadDocuments(id, files)
+      const result = await api.uploadDocuments(id, files, setUploadProgress)
       chat.setDocuments(result.documents)
       refreshChats()
     } catch (error) {
@@ -179,9 +181,24 @@ export default function App() {
     }
   }
 
+  const showError = (error: unknown) => chat.pushItem({ role: 'error', content: error instanceof Error ? error.message : String(error) })
+
   const handleDelete = async (id: string) => {
-    await api.deleteChat(id)
-    if (id === chatId) navigate.newChat()
+    try {
+      await api.deleteChat(id)
+      if (id === chatId) navigate.newChat()
+    } catch (error) {
+      showError(error)
+    }
+    refreshChats()
+  }
+
+  const handleRename = async (id: string, title: string) => {
+    try {
+      await api.updateChat(id, { title })
+    } catch (error) {
+      showError(error)
+    }
     refreshChats()
   }
 
@@ -200,7 +217,7 @@ export default function App() {
         navigate.news()
         closeOnMobile()
       }}
-      onRename={(id, title) => void api.updateChat(id, { title }).then(refreshChats)}
+      onRename={(id, title) => void handleRename(id, title)}
       onDelete={(id) => void handleDelete(id)}
       onClose={() => setSidebarOpen(false)}
     />
@@ -258,6 +275,7 @@ export default function App() {
               onAskBeforeSearchChange={setAskBeforeSearch}
               documents={chat.documents}
               uploading={uploading}
+              uploadProgress={uploadProgress}
               onFiles={(files) => void handleFiles(files)}
               onRemoveDocument={(name) => void handleRemoveDocument(name)}
             />

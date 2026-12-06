@@ -382,3 +382,29 @@ def test_messages_end_with_a_usage_event(make_client):
     events = parse_sse(client.post(f"/api/chats/{chat['id']}/messages", json={"content": "hi"}).text)
     assert [e for e, _ in events][-2:] == ["usage", "done"]
     assert client.get(f"/api/chats/{chat['id']}/messages").json()["usage"]["total_tokens"] >= 0
+
+
+def test_upload_limits(make_client, monkeypatch):
+    import src.langgraphagenticai.api.server as server
+
+    client = make_client()
+    chat = new_chat(client, "docs")
+    url = f"/api/chats/{chat['id']}/documents"
+    monkeypatch.setattr(server, "MAX_UPLOAD_MB", 1)
+    response = client.post(url, files=[("files", ("big.txt", b"x" * (1024 * 1024 + 1), "text/plain"))])
+    assert response.status_code == 413 and "big.txt" in response.json()["detail"]
+
+    monkeypatch.setattr(server, "MAX_UPLOAD_FILES", 2)
+    files = [("files", (f"{n}.txt", b"text", "text/plain")) for n in range(3)]
+    assert client.post(url, files=files).status_code == 400
+    assert client.get(f"/api/chats/{chat['id']}/messages").json()["documents"] == []
+
+
+def test_a_news_review_cannot_be_saved_twice_at_once(make_client):
+    client = make_client(AIMessage("Draft summary"))
+    events = parse_sse(client.post("/api/news/runs", json={"frequency": "daily"}).text)
+    run_id = next(data["run_id"] for event, data in events if event == "run")
+    token = client.app.state.chat_locks.acquire(run_id)  # a first Save still in progress
+    assert client.post(f"/api/news/runs/{run_id}/resume", json={"action": "save"}).status_code == 409
+    client.app.state.chat_locks.release(run_id, token)
+    assert client.post(f"/api/news/runs/{run_id}/resume", json={"action": "save"}).json()["status"] == "saved"

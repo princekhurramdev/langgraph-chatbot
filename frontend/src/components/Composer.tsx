@@ -21,6 +21,8 @@ interface ComposerProps {
   onAskBeforeSearchChange: (value: boolean) => void
   documents: string[]
   uploading: string[]
+  /** 0-100 while uploading files; at 100 the server is reading and indexing them. */
+  uploadProgress?: number
   onFiles: (files: File[]) => void
   onRemoveDocument: (name: string) => void
   tall?: boolean
@@ -96,7 +98,9 @@ export function Composer(props: ComposerProps) {
               {chip.uploading ? <Loader2 className="size-3.5 animate-spin" /> : <FileText className="size-3.5 text-accent" />}
               <span className="max-w-48 truncate">{chip.name}</span>
               {chip.uploading ? (
-                <span className="text-faint">indexing…</span>
+                <span className="text-faint">
+                  {props.uploadProgress !== undefined && props.uploadProgress < 100 ? `uploading ${props.uploadProgress}%` : 'indexing…'}
+                </span>
               ) : (
                 <button
                   type="button"

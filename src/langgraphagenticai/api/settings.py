@@ -28,8 +28,8 @@ NEWS_FREQUENCIES = ("daily", "weekly", "monthly")
 
 
 def _reload_env() -> None:
-    """Pick up keys added to .env while the server is running (no restart needed)."""
-    load_dotenv(PROJECT_ROOT / ".env")
+    """Pick up keys added to or changed in .env while the server is running (no restart needed)."""
+    load_dotenv(PROJECT_ROOT / ".env", override=True)
 
 
 def openai_api_key() -> str:

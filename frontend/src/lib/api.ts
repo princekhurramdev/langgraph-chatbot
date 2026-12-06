@@ -112,14 +112,23 @@ export const api = {
     request<Chat>(`/api/chats/${id}`, json('PATCH', fields)),
   deleteChat: (id: string) => request<void>(`/api/chats/${id}`, { method: 'DELETE' }),
   history: (id: string) => request<ChatHistory>(`/api/chats/${id}/messages`),
-  uploadDocuments: (id: string, files: File[]) => {
-    const form = new FormData()
-    files.forEach((file) => form.append('files', file))
-    return request<{ documents: string[]; chunks: number }>(`/api/chats/${id}/documents`, {
-      method: 'POST',
-      body: form,
-    })
-  },
+  /** Upload files to a Docs chat. onProgress gets 0-100 while the files are sent (fetch can't report that). */
+  uploadDocuments: (id: string, files: File[], onProgress?: (percent: number) => void) =>
+    new Promise<{ documents: string[]; chunks: number }>((resolve, reject) => {
+      const form = new FormData()
+      files.forEach((file) => form.append('files', file))
+      const xhr = new XMLHttpRequest()
+      xhr.open('POST', `/api/chats/${id}/documents`)
+      xhr.responseType = 'json'
+      xhr.upload.onprogress = (event) => event.lengthComputable && onProgress?.(Math.round((event.loaded / event.total) * 100))
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) return resolve(xhr.response)
+        const detail = xhr.response?.detail
+        reject(new Error(typeof detail === 'string' ? detail : `${xhr.status} ${xhr.statusText}`))
+      }
+      xhr.onerror = () => reject(new Error('The upload failed. Is the server running?'))
+      xhr.send(form)
+    }),
   removeDocument: (id: string, name: string) =>
     request<{ documents: string[] }>(`/api/chats/${id}/documents/${encodeURIComponent(name)}`, { method: 'DELETE' }),
   news: (frequency: string, entry?: string | null) =>

@@ -302,18 +302,30 @@ def create_app(services: AppServices | None = None) -> FastAPI:
         if chat["mode"] != "docs":
             raise HTTPException(400, "Documents can only be added to Docs chats.")
         require_keys("Chat with Docs")
+        if len(files) > MAX_UPLOAD_FILES:
+            raise HTTPException(400, f"Upload at most {MAX_UPLOAD_FILES} files at a time.")
         payload = []
         for upload in files:
             name = upload.filename or "document"
             if not name.lower().endswith(tuple(f".{ext}" for ext in SUPPORTED_EXTENSIONS)):
                 raise HTTPException(400, f"Unsupported file type: {name}")
-            payload.append((name, upload.file.read()))
+            payload.append((name, read_limited(upload, name)))
         try:
             names, chunks = services.add_documents(chat_id, payload)
         except ValueError as error:
             raise HTTPException(400, str(error)) from error
         store.update(chat_id)
         return {"documents": names, "chunks": chunks}
+
+    def read_limited(upload, name):
+        """Read an uploaded file, refusing it as soon as it passes MAX_UPLOAD_MB."""
+        limit = MAX_UPLOAD_MB * 1024 * 1024
+        data = bytearray()
+        while chunk := upload.file.read(UPLOAD_READ_CHUNK):
+            data += chunk
+            if len(data) > limit:
+                raise HTTPException(413, f"{name} is larger than {MAX_UPLOAD_MB} MB.")
+        return bytes(data)
 
     @app.delete("/api/chats/{chat_id}/documents/{name}")
     def remove_document(chat_id: str, name: str):
@@ -385,12 +397,16 @@ def create_app(services: AppServices | None = None) -> FastAPI:
         require_keys(settings.NEWS_USECASE)
         graph = services.graph(settings.NEWS_USECASE, pick_model(body.model), review_news=True)
         config = {"configurable": {"thread_id": run_id}}
-        if pending_interrupt(graph, config) is None:
-            raise HTTPException(409, "This news run is not waiting for review.")
+        release = lock_chat(run_id)  # a double-click on Save must not save twice
         try:
-            result = graph.invoke(Command(resume=body.model_dump(exclude={"model"})), config)
+            if pending_interrupt(graph, config) is None:
+                raise HTTPException(409, "This news run is not waiting for review.")
+            try:
+                result = graph.invoke(Command(resume=body.model_dump(exclude={"model"})), config)
+            finally:
+                store.checkpointer.delete_thread(run_id)
         finally:
-            store.checkpointer.delete_thread(run_id)
+            release()
         return {"status": result.get("status"), "frequency": result.get("frequency"), "entry": result.get("entry")}
 
     # ---------- built React app (production) ----------
