@@ -8,16 +8,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from langchain_community.vectorstores import FAISS
 from langchain_openai import ChatOpenAI, OpenAIEmbeddings
 
 from src.langgraphagenticai.api import settings
 from src.langgraphagenticai.api.store import ChatStore
+from src.langgraphagenticai.config.app_config import Config
 from src.langgraphagenticai.graph.graph_builder import GraphBuilder
 from src.langgraphagenticai.paths import AINEWS_DIR
 from src.langgraphagenticai.rag.index import build_vector_store
 from src.langgraphagenticai.rag.loader import load_files
-from src.langgraphagenticai.config.app_config import Config
+from src.langgraphagenticai.rag.vector_store import INDEX_FILE, VectorStore
 
 MAX_CACHED_GRAPHS = 32  # compiled graphs kept in memory (least recently used dropped first)
 MAX_CACHED_INDEXES = 8  # FAISS indexes kept in memory; others are reloaded from disk when needed
@@ -93,17 +93,15 @@ class AppServices:
         if not chat_id:
             return None, None
         path = self._index_path(chat_id)
-        if not (path / "index.faiss").exists():
+        if not (path / INDEX_FILE).exists():
             return None, None
-        version = (path / "index.faiss").stat().st_mtime_ns
+        version = (path / INDEX_FILE).stat().st_mtime_ns
         with self._lock:
             cached = self._indexes.get(chat_id)
             if cached and cached[1] == version:
                 self._indexes.move_to_end(chat_id)
                 return cached
-            store = FAISS.load_local(
-                str(path), self.embeddings_factory(), allow_dangerous_deserialization=True  # our own files
-            )
+            store = VectorStore.load_local(path, self.embeddings_factory())
             _remember(self._indexes, chat_id, (store, version), self.max_cached_indexes)
             return store, version
 
@@ -113,7 +111,7 @@ class AppServices:
     @staticmethod
     def _passage_ids(store, names):
         """Ids of the passages in a FAISS store that came from any of the named files."""
-        return [doc_id for doc_id, doc in store.docstore._dict.items() if doc.metadata.get("source") in names]
+        return [doc_id for doc_id, doc in store.documents.items() if doc.metadata.get("source") in names]
 
     def add_documents(self, chat_id, files):
         """
@@ -126,7 +124,7 @@ class AppServices:
             existing, _ = self.get_index(chat_id)
             if existing is not None:
                 replaced = self._passage_ids(existing, {name for name, _ in files})
-                if len(replaced) < len(existing.docstore._dict):
+                if len(replaced) < len(existing.documents):
                     if replaced:
                         existing.delete(replaced)
                     existing.merge_from(new_store)

@@ -62,8 +62,8 @@ class BM25:
 
 
 def stored_documents(vector_store) -> list:
-    """Every chunk held by a FAISS store (empty if the store type doesn't expose them)."""
-    data = getattr(getattr(vector_store, "docstore", None), "_dict", None)
+    """Every chunk held by the store (empty if the store type doesn't expose them)."""
+    data = getattr(vector_store, "documents", None)
     return list(data.values()) if isinstance(data, dict) else []
 
 

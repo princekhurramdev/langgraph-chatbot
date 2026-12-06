@@ -281,7 +281,7 @@ def test_remove_one_document(make_client):
     assert client.delete(f"{url}/a.txt").json() == {"documents": ["b.txt"]}
     services = client.app.state.services
     store, _ = services.get_index(chat["id"])
-    assert {doc.metadata["source"] for doc in store.docstore._dict.values()} == {"b.txt"}
+    assert {doc.metadata["source"] for doc in store.documents.values()} == {"b.txt"}
     assert client.delete(f"{url}/missing.txt").status_code == 404
 
     assert client.delete(f"{url}/b.txt").json() == {"documents": []}
@@ -307,7 +307,7 @@ def test_uploading_a_file_again_replaces_its_old_passages(make_client):
 
     assert response.json()["documents"] == ["a.txt", "b.txt"]
     store, _ = client.app.state.services.get_index(chat["id"])
-    texts = sorted(doc.page_content for doc in store.docstore._dict.values())
+    texts = sorted(doc.page_content for doc in store.documents.values())
     assert texts == ["Beta facts.", "New alpha facts."]
 
 
@@ -319,7 +319,7 @@ def test_a_new_upload_that_replaces_every_file_still_works(make_client):
     client.post(url, files=[("files", ("a.txt", b"New alpha facts.", "text/plain"))])
 
     store, _ = client.app.state.services.get_index(chat["id"])
-    assert [doc.page_content for doc in store.docstore._dict.values()] == ["New alpha facts."]
+    assert [doc.page_content for doc in store.documents.values()] == ["New alpha facts."]
 
 
 def test_requests_for_other_host_names_are_refused(make_client):

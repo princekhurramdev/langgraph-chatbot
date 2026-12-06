@@ -1,7 +1,8 @@
 """Split documents into chunks and index them in a FAISS store."""
 
-from langchain_community.vectorstores import FAISS
 from langchain_text_splitters import RecursiveCharacterTextSplitter
+
+from src.langgraphagenticai.rag.vector_store import VectorStore
 
 
 def build_vector_store(documents, embeddings, chunk_size=1000, chunk_overlap=150):
@@ -13,4 +14,4 @@ def build_vector_store(documents, embeddings, chunk_size=1000, chunk_overlap=150
             "No text could be extracted from the uploaded files "
             "(scanned PDFs without a text layer are not supported)."
         )
-    return FAISS.from_documents(chunks, embeddings), len(chunks)
+    return VectorStore.from_documents(chunks, embeddings), len(chunks)
