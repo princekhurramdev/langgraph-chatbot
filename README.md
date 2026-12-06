@@ -4,24 +4,26 @@ A ChatGPT-style web app (React + FastAPI) powered by LangGraph: chat with OpenAI
 
 ## Features
 
-- **Modern chat UI:** a React interface with a dark theme (purple glow) and a light theme, a sidebar of saved chats (rename, delete), streaming replies, Markdown with highlighted code blocks and copy buttons, Stop, voice dictation, and Markdown export.
+- **Modern chat UI:** a React interface with a dark theme (purple glow) and a light theme, a sidebar of saved chats (rename, delete), streaming replies, Markdown with highlighted code blocks and copy buttons, Stop (the text written so far is kept), voice dictation, and Markdown export. A reply keeps going in the background if you switch to another chat.
 - **Chat:** multi-turn conversations. Every chat is saved in SQLite and survives restarts. Only the most recent part of a long chat (about 12k tokens, set by `MAX_HISTORY_TOKENS`) is sent to the model, so long chats stay fast and cheap; the full history stays saved and visible.
 - **Custom instructions:** each chat can have its own instructions (the **Instructions** button in the top bar), added to the system prompt in every mode. Plain chat has a default system prompt that includes today's date.
 - **Web Search, with approval:** the model decides when to search. With *Ask before searching* on, the LangGraph graph pauses with `interrupt()` and shows the query; you click Approve or Deny. Results appear as source cards.
-- **Chat with Docs (RAG):** attach PDF, TXT or Markdown files. Each Docs chat gets its own FAISS index, saved on disk. Search is hybrid: meaning-based FAISS search plus BM25 keyword search (for exact names, codes and numbers), merged with reciprocal rank fusion. Answers cite passages, for example `[report.pdf p.3]`. Remove a single document with the × on its chip.
+- **Chat with Docs (RAG):** attach PDF, TXT or Markdown files. Each Docs chat gets its own FAISS index, saved on disk as plain JSON plus the vectors (no pickle). Files up to 25 MB, 20 per upload; uploading a file again replaces the old copy. Search is hybrid: meaning-based FAISS search plus BM25 keyword search (for exact names, codes and numbers), merged with reciprocal rank fusion. Answers cite passages, for example `[report.pdf p.3]`. Remove a single document with the × on its chip.
 - **AI News:** fetch daily, weekly or monthly AI news on a topic you choose (blank = the default AI news topic). The summary streams in and is saved by date to `AINews/{frequency}/YYYY-MM-DD.md`; a history picker shows earlier summaries. Each story is a card with a 3–5 sentence summary, a "Read more" link, and the article's own preview picture when the news site provides one.
-- **Auto titles:** chats get a short AI-written title after the first reply.
+- **Auto titles:** chats get a short title from the cheapest model (`TITLE_MODEL`), written alongside the first reply so it never slows it down.
+- **Token usage:** the top bar shows the tokens each chat has used, and an estimated cost if you add your prices (`MODEL_PRICES`) to `app_config.ini`.
+- **Backups:** `.\run.ps1 -Backup` copies your chats and document indexes to `backups/` (the last 10 are kept).
 - **Keys stay on the server:** OpenAI and Tavily keys are read from `.env` and never sent to the browser.
 
 ## Tech Stack
 
 | Layer | Technology |
 | --- | --- |
-| Frontend | React 19, TypeScript, Vite, Tailwind CSS v4, Radix UI, TanStack Query, react-markdown + highlight.js, lucide icons |
+| Frontend | React 19, TypeScript, Vite, Tailwind CSS v4, Radix UI, TanStack Query, react-markdown + highlight.js (via lowlight), lucide icons |
 | Backend | FastAPI, Server-Sent Events streaming, SQLite (`langgraph-checkpoint-sqlite` + a chats table) |
 | AI | LangGraph (graphs, tool loops, `interrupt()` / `Command(resume=...)`), LangChain, OpenAI chat + embeddings, Tavily |
 | RAG | `pypdf`, `langchain-text-splitters`, FAISS |
-| Tests | `pytest` with a scripted fake chat model, FastAPI `TestClient` |
+| Tests | `pytest` with a scripted fake chat model, FastAPI `TestClient`; Vitest for the frontend; `ruff` and `oxlint`; GitHub Actions CI |
 
 ## Architecture
 
@@ -72,28 +74,32 @@ flowchart LR
 
 ```text
 agentic-chatbot/
-├── run.ps1                         # .\run.ps1 (build + serve) or .\run.ps1 -Dev (hot reload)
-├── requirements.txt / .env.example / pytest.ini
+├── run.ps1                         # .\run.ps1 (build + serve), -Dev (hot reload), -Backup
+├── requirements.txt                # what the app needs; requirements-dev.txt adds pytest + ruff
+├── .env.example / pytest.ini / ruff.toml / LICENSE
+├── .github/workflows/ci.yml        # lint + tests + build on every push
 ├── AINews/                         # Saved news summaries: daily/, weekly/, monthly/ (one file per date)
 ├── data/                           # SQLite DB + FAISS indexes (created at runtime, gitignored)
+├── backups/                        # made by .\run.ps1 -Backup (gitignored)
 ├── frontend/                       # React app
 │   └── src/
 │       ├── App.tsx                 # Layout, routing, chat actions
 │       ├── components/             # Sidebar, TopBar, ChatView, Composer, Message,
 │       │                           # ToolActivity, ApprovalCard, NewsPage, Markdown, ui
 │       ├── hooks/                  # useChat (SSE stream), useTheme, useRoute, usePersistentState
-│       └── lib/api.ts              # Typed API client + SSE reader
+│       └── lib/                    # api.ts (typed API client + SSE reader), highlight.ts (code colors)
 ├── tests/                          # Graph, RAG, news and API tests
 └── src/langgraphagenticai/
     ├── api/                        # server.py, services.py, store.py, streaming.py, settings.py, chat_locks.py
     ├── graph/graph_builder.py      # Builds all four workflows
     ├── nodes/                      # chatbot, tool chatbot, approval, AI news nodes,
     │                               # model_input.py (system prompt, instructions, history trimming)
-    ├── rag/                        # loader, FAISS index, hybrid (FAISS + BM25) retriever tool
+    ├── rag/                        # loader, vector_store.py (FAISS), hybrid (FAISS + BM25) retriever tool
     ├── news_archive.py             # Dated news files and the move from the old single-file layout
+    ├── backup.py                   # Copies data/ to backups/<date-time>/
     ├── state/state.py              # State and NewsState
     ├── tools/search_tool.py        # Tavily tool
-    └── config/app_config.ini       # Model list, embedding model, history token limit
+    └── config/app_config.ini       # Models, title model, prices, embedding model, history token limit
 ```
 
 ## Setup
@@ -103,7 +109,7 @@ You need Python 3.11+ (tested on 3.13), Node.js 20+, an OpenAI API key, and a Ta
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
+python -m pip install -r requirements-dev.txt   # or requirements.txt if you won't run the tests
 npm --prefix frontend install
 Copy-Item .env.example .env   # then put your keys in .env
 ```
@@ -115,25 +121,35 @@ Copy-Item .env.example .env   # then put your keys in .env
 .\run.ps1 -Dev     # hot reload: open http://localhost:5173 (API on :8000)
 ```
 
+The server only listens on `127.0.0.1` and only answers to the host names `localhost` and `127.0.0.1`, so other computers, and web pages that try to reach it through their own domain, are refused. Don't start it with `--host 0.0.0.0`: anyone on your network could then read your chats and use your API keys. Keys changed in `.env` apply without a restart.
+
+To back up: `.\run.ps1 -Backup`. To restore, stop the server and copy a backup's `app.db` and `indexes/` back into `data/`.
+
 Or run it by hand: `python -m uvicorn src.langgraphagenticai.api.server:create_app --factory --port 8000` after `npm --prefix frontend run build`.
 
-Models, the embedding model and `MAX_HISTORY_TOKENS` come from `src/langgraphagenticai/config/app_config.ini`; edit the list if a model isn't available to your account.
+Models, the title model, optional prices, the embedding model and `MAX_HISTORY_TOKENS` come from `src/langgraphagenticai/config/app_config.ini`; edit the list if a model isn't available to your account.
 
 ## Tests
 
 ```powershell
-python -m pytest
-npm --prefix frontend run build   # TypeScript typecheck + production build
+python -m pytest                  # backend tests
+python -m ruff check .            # Python lint
+npm --prefix frontend test        # frontend tests (Vitest)
+npm --prefix frontend run lint    # frontend lint (oxlint)
+npm --prefix frontend run build   # TypeScript strict typecheck + production build
 ```
 
-The Python suite runs offline, with a fake chat model, a fake Tavily client and fake embeddings. It covers graph routing, approval approve/deny, news review save/discard, news topics and history, RAG citations and hybrid search, document removal, history trimming, custom instructions, the one-run-per-chat lock, bounded caches, chat CRUD, SSE streaming, auto titles, and history surviving a restart.
+GitHub Actions runs all of these on every push (`.github/workflows/ci.yml`).
+
+The Python suite runs offline, with a fake chat model, a fake Tavily client and fake embeddings. It covers graph routing, approval approve/deny, news review save/discard, news topics and history, RAG citations and hybrid search, document removal, history trimming, custom instructions, the one-run-per-chat lock, bounded caches, chat CRUD, SSE streaming, auto titles, token usage, stopped replies being kept, tool calls cut off by Stop, upload limits, re-uploads, the host-name check, backups, the vector store (including converting old indexes), and history surviving a restart.
 
 ## Limitations
 
 - Scanned PDFs without a text layer can't be indexed (no OCR).
-- Voice dictation uses the browser's speech recognition (Chrome/Edge), which sends audio to the browser vendor's service.
-- The app is built for a single user on your own machine: there's no login, and everyone who can reach the server shares the chat list.
+- Voice dictation uses the browser's speech recognition (Chrome/Edge), which sends audio to the browser vendor's service (the mic button's tooltip says so too).
+- The app is built for a single user on your own machine, so it has no login. Don't expose it to a network or the internet.
+- Token counts cover chat replies; auto-titles and AI News runs aren't counted.
 
 ## License
 
-No license has been specified yet.
+MIT, see [LICENSE](LICENSE).

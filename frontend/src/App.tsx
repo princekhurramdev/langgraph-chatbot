@@ -1,8 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useCallback, useEffect, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import { ChatView } from './components/ChatView'
 import { InstructionsDialog } from './components/InstructionsDialog'
-import { NewsPage } from './components/NewsPage'
 import { Sidebar } from './components/Sidebar'
 import { TopBar } from './components/TopBar'
 import { useChat } from './hooks/useChat'
@@ -11,6 +10,9 @@ import { navigate, useRoute } from './hooks/useRoute'
 import { useTheme } from './hooks/useTheme'
 import { api, type Chat, type Item, type Mode } from './lib/api'
 import { cn } from './lib/utils'
+
+// The News page loads only when opened, keeping the first download smaller.
+const NewsPage = lazy(() => import('./components/NewsPage').then((module) => ({ default: module.NewsPage })))
 
 function useIsDesktop() {
   const query = '(min-width: 768px)'
@@ -78,13 +80,16 @@ export default function App() {
     if (activeChat) setDraftMode(activeChat.mode)
   }, [activeChat?.id]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Leaving a chat for the empty page goes back to the default model.
-  useEffect(() => {
+  // Leaving a chat for the empty page goes back to the default model and no instructions.
+  // (Adjusted while rendering, React's recommended alternative to an effect that sets state.)
+  const [draftsFor, setDraftsFor] = useState(chatId)
+  if (draftsFor !== chatId) {
+    setDraftsFor(chatId)
     if (!chatId) {
       setDraftModel('')
       setDraftInstructions('')
     }
-  }, [chatId])
+  }
 
   const closeOnMobile = () => !isDesktop && setMobileSidebar(false)
 
@@ -241,7 +246,9 @@ export default function App() {
       {/* Main panel */}
       <main className="panel-glow relative m-0 flex min-w-0 flex-1 flex-col overflow-hidden border-line md:my-2 md:mr-2 md:rounded-[22px] md:border">
         {route.page === 'news' ? (
-          <NewsPage model={model} sidebarOpen={sidebarOpen} onOpenSidebar={() => setSidebarOpen(true)} />
+          <Suspense fallback={null}>
+            <NewsPage model={model} sidebarOpen={sidebarOpen} onOpenSidebar={() => setSidebarOpen(true)} />
+          </Suspense>
         ) : (
           <>
             <TopBar

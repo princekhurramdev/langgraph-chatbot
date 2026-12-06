@@ -1,7 +1,7 @@
 import pytest
 
-from src.langgraphagenticai.graph.graph_builder import GraphBuilder
 from src.langgraphagenticai.config.app_config import Config
+from src.langgraphagenticai.graph.graph_builder import GraphBuilder
 
 
 def test_config_options():

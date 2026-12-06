@@ -20,7 +20,7 @@ def store():
 
 
 def test_loader_reads_text_and_rejects_unknown_types():
-    docs = load_file("notes.md", "# Title\nBody".encode("utf-8"))
+    docs = load_file("notes.md", b"# Title\nBody")
     assert docs[0].metadata == {"source": "notes.md"}
     assert load_file("empty.txt", b"   ") == []
     with pytest.raises(ValueError, match="Unsupported"):

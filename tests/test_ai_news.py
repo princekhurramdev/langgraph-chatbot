@@ -130,7 +130,6 @@ def test_blank_topic_uses_the_default(make_model, config, tmp_path):
 
 
 def test_archive_lists_entries_and_migrates_legacy_files(tmp_path):
-    import os
 
     from src.langgraphagenticai.news_archive import entry_path, list_entries, migrate_legacy_files
 

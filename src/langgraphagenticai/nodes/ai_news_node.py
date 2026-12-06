@@ -130,7 +130,7 @@ class AINewsNode:
         # Look up each article's preview picture, several at a time.
         with ThreadPoolExecutor(max_workers=8) as pool:
             images = list(pool.map(lambda item: find_article_image(item.get("url", "")), results))
-        news = [{**item, "image": image} for item, image in zip(results, images)]
+        news = [{**item, "image": image} for item, image in zip(results, images, strict=True)]
         return {"frequency": frequency, "topic": topic, "news_data": news}
 
     def summarize_news(self, state: NewsState) -> dict:
