@@ -215,7 +215,11 @@ export function Composer(props: ComposerProps) {
                 'flex size-8 items-center justify-center rounded-full bg-surface-2 text-muted transition-colors hover:text-fg disabled:opacity-40',
                 listening && 'animate-pulse bg-red-500/20 text-red-500',
               )}
-              title={listening ? 'Stop dictation' : 'Dictate'}
+              title={
+                listening
+                  ? 'Stop dictation'
+                  : "Dictate (your browser sends the audio to its speech service, e.g. Google or Microsoft, to turn it into text)"
+              }
               aria-label={listening ? 'Stop dictation' : 'Dictate'}
             >
               <Mic className="size-4" />

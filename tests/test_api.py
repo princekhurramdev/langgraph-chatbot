@@ -13,7 +13,6 @@ from src.langgraphagenticai.api.store import ChatStore
 from tests.conftest import FakeChatModel, tool_call_message
 from tests.test_ai_news import ARTICLES, FakeTavily
 
-
 TODAY = date.today().isoformat()
 
 
@@ -319,3 +318,11 @@ def test_a_new_upload_that_replaces_every_file_still_works(make_client):
 
     store, _ = client.app.state.services.get_index(chat["id"])
     assert [doc.page_content for doc in store.docstore._dict.values()] == ["New alpha facts."]
+
+
+def test_requests_for_other_host_names_are_refused(make_client):
+    """A page that points its own domain at 127.0.0.1 (DNS rebinding) must not reach the app."""
+    client = make_client()
+    assert client.get("/api/chats", headers={"Host": "attacker.example"}).status_code == 400
+    assert client.get("/api/chats", headers={"Host": "localhost:8000"}).status_code == 200
+    assert client.get("/api/chats", headers={"Host": "127.0.0.1:8000"}).status_code == 200

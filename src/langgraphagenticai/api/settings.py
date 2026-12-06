@@ -19,6 +19,11 @@ CHAT_MODES = {
     "docs": "Chat with Docs",
 }
 NEWS_USECASE = "AI News"
+
+# Host names the server answers to. Anything else is refused, so a web page that points its own
+# domain at 127.0.0.1 ("DNS rebinding") can't use this app or its keys. "testserver" is FastAPI's
+# TestClient. Add names here only if you really need them.
+ALLOWED_HOSTS = ["localhost", "127.0.0.1", "testserver"]
 NEWS_FREQUENCIES = ("daily", "weekly", "monthly")
 
 
