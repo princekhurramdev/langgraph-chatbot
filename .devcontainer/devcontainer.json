@@ -5,6 +5,8 @@
   // after building the UI with:  npm --prefix frontend run build
   // Open it at http://localhost:8000 (local VS Code). The server only answers to localhost and
   // 127.0.0.1 (see ALLOWED_HOSTS in api/settings.py), so a Codespaces web URL is refused on purpose.
+  // The first visit asks you to create an account; forgot the password? run:
+  //   python -m src.langgraphagenticai.reset_password <username>
   "name": "LangGraph AI Assistant",
   "image": "mcr.microsoft.com/devcontainers/python:1-3.13-bookworm",
   "features": {
