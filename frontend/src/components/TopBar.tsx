@@ -1,17 +1,10 @@
-import { AlertTriangle, Check, ChevronDown, FileText, Globe, MessageCircle, Moon, NotebookPen, PanelLeft, Share, Sun } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { AlertTriangle, Check, ChevronDown, Coins, Moon, NotebookPen, PanelLeft, Share, Sun } from 'lucide-react'
 import type { Theme } from '../hooks/useTheme'
-import type { Config, Mode } from '../lib/api'
+import type { Config, Usage } from '../lib/api'
 import { cn } from '../lib/utils'
 import { Menu, MenuContent, MenuItem, MenuLabel, MenuTrigger } from './ui'
 
-export const MODE_ICONS: Record<Mode, ReactNode> = {
-  chat: <MessageCircle className="size-4" />,
-  web: <Globe className="size-4" />,
-  docs: <FileText className="size-4" />,
-}
-
-export const pill =
+const pill =
   'inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-full border border-line bg-frame/40 px-3.5 py-1.5 text-[13px] backdrop-blur transition-colors hover:bg-surface data-[state=open]:bg-surface disabled:opacity-40 disabled:hover:bg-transparent'
 
 interface TopBarProps {
@@ -21,6 +14,7 @@ interface TopBarProps {
   sidebarOpen: boolean
   canExport: boolean
   hasInstructions: boolean
+  usage: Usage | null
   onEditInstructions: () => void
   onOpenSidebar: () => void
   onModelChange: (model: string) => void
@@ -43,6 +37,8 @@ export function TopBar(props: TopBarProps) {
       {config && <KeyWarning keys={config.keys} />}
 
       <div className="ml-auto flex items-center gap-2">
+        {props.usage && props.usage.total_tokens > 0 && <UsagePill usage={props.usage} />}
+
         <button
           type="button"
           className={pill}
@@ -98,6 +94,27 @@ export function ModelPicker({ models, model, onChange }: { models: string[]; mod
         ))}
       </MenuContent>
     </Menu>
+  )
+}
+
+const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 })
+
+function formatCost(cost: number) {
+  return cost < 0.01 ? '<$0.01' : `$${cost.toFixed(2)}`
+}
+
+/** Tokens this chat has used (and the estimated cost, when prices are set in app_config.ini). */
+function UsagePill({ usage }: { usage: Usage }) {
+  const detail =
+    `Tokens used by this chat's replies: ${usage.input_tokens.toLocaleString()} in, ${usage.output_tokens.toLocaleString()} out.` +
+    (usage.cost === null ? ' Add MODEL_PRICES to app_config.ini to see an estimated cost.' : ` Estimated cost: $${usage.cost.toFixed(4)}.`)
+  return (
+    <span className={cn(pill, 'cursor-default text-muted hover:bg-frame/40')} title={detail}>
+      <Coins className="size-4" />
+      {compact.format(usage.total_tokens)}
+      <span className="hidden sm:inline">tokens</span>
+      {usage.cost !== null && <span>· {formatCost(usage.cost)}</span>}
+    </span>
   )
 }
 

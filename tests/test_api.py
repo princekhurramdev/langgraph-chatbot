@@ -32,8 +32,9 @@ def parse_sse(text):
 
 @pytest.fixture
 def make_client(tmp_path):
-    def _make(*responses, auto_title=False, db_name="app.db", searches=None):
+    def _make(*responses, auto_title=False, db_name="app.db", searches=None, titles=()):
         model = FakeChatModel(messages=iter(responses))
+        title_model = FakeChatModel(messages=iter(titles))
         searches = searches if searches is not None else []
 
         @tool("tavily_search")
@@ -45,7 +46,8 @@ def make_client(tmp_path):
         services = AppServices(
             store=ChatStore(tmp_path / db_name),
             models=["fake-model"],
-            llm_factory=lambda name: model,
+            llm_factory=lambda name: title_model if name == "title-model" else model,
+            title_model="title-model",
             embeddings_factory=lambda: DeterministicFakeEmbedding(size=32),
             index_dir=tmp_path / "indexes",
             news_dir=tmp_path / "news",
@@ -89,7 +91,7 @@ def test_chat_crud_and_validation(make_client):
 
 
 def test_message_streams_tokens_and_sets_title(make_client):
-    client = make_client(AIMessage("Hello there!"), AIMessage("Greeting Chat"), auto_title=True)
+    client = make_client(AIMessage("Hello there!"), auto_title=True, titles=[AIMessage("Greeting Chat")])
     chat = new_chat(client)
 
     response = client.post(f"/api/chats/{chat['id']}/messages", json={"content": "hi"})
@@ -326,3 +328,57 @@ def test_requests_for_other_host_names_are_refused(make_client):
     assert client.get("/api/chats", headers={"Host": "attacker.example"}).status_code == 400
     assert client.get("/api/chats", headers={"Host": "localhost:8000"}).status_code == 200
     assert client.get("/api/chats", headers={"Host": "127.0.0.1:8000"}).status_code == 200
+
+
+def test_a_stopped_reply_keeps_the_text_written_so_far(tmp_path):
+    from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+    from langchain_core.messages import HumanMessage
+
+    from src.langgraphagenticai.api.streaming import run_events
+    from src.langgraphagenticai.graph.graph_builder import GraphBuilder
+
+    model = GenericFakeChatModel(messages=iter([AIMessage("one two three four")]))  # streams word by word
+    graph = GraphBuilder(model).setup_graph("Basic Chatbot")
+    config = {"configurable": {"thread_id": "t1"}}
+    events = run_events(graph, {"messages": [HumanMessage("count")]}, config, save_partial=True)
+    assert next(events) == ("token", {"text": "one"})
+    next(events)
+    events.close()  # what happens when the user clicks Stop
+
+    messages = graph.get_state(config).values["messages"]
+    assert [type(m).__name__ for m in messages] == ["HumanMessage", "AIMessage"]
+    assert messages[-1].content.startswith("one") and messages[-1].content != "one two three four"
+
+
+def test_a_rename_during_the_first_reply_is_not_overwritten_by_the_ai_title(make_client):
+    client = make_client(AIMessage("Hello there!"), auto_title=True, titles=[AIMessage("Greeting Chat")])
+    chat = new_chat(client)
+    client.app.state.services.store.update(chat["id"], title="My own name")  # simulates a rename racing the title
+    services = client.app.state.services
+    # The provisional title check is what protects a rename; call the flow end to end.
+    client.post(f"/api/chats/{chat['id']}/messages", json={"content": "hi"})
+    assert services.store.get(chat["id"])["title"] == "My own name"
+
+
+def test_usage_is_counted_per_chat_with_optional_prices():
+    from src.langgraphagenticai.api.streaming import chat_usage
+
+    def reply(model_name, tokens_in, tokens_out):
+        return AIMessage(
+            "x",
+            usage_metadata={"input_tokens": tokens_in, "output_tokens": tokens_out, "total_tokens": tokens_in + tokens_out},
+            response_metadata={"model_name": model_name},
+        )
+
+    messages = [reply("gpt-nano-2026-01-01", 1_000_000, 0), reply("gpt-nano", 0, 500_000)]
+    assert chat_usage(messages) == {"input_tokens": 1_000_000, "output_tokens": 500_000, "total_tokens": 1_500_000, "cost": None}
+    assert chat_usage(messages, {"gpt-nano": (0.10, 0.40)})["cost"] == 0.3
+    assert chat_usage(messages + [reply("other", 1, 1)], {"gpt-nano": (0.10, 0.40)})["cost"] is None  # unknown price
+
+
+def test_messages_end_with_a_usage_event(make_client):
+    client = make_client(AIMessage("Hello there!"))
+    chat = new_chat(client)
+    events = parse_sse(client.post(f"/api/chats/{chat['id']}/messages", json={"content": "hi"}).text)
+    assert [e for e, _ in events][-2:] == ["usage", "done"]
+    assert client.get(f"/api/chats/{chat['id']}/messages").json()["usage"]["total_tokens"] >= 0

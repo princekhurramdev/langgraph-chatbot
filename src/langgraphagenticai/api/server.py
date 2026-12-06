@@ -3,6 +3,7 @@
 Run (dev):  python -m uvicorn src.langgraphagenticai.api.server:create_app --factory --port 8000
 """
 
+import threading
 import uuid
 import weakref
 
@@ -19,7 +20,14 @@ from src.langgraphagenticai.api import settings
 from src.langgraphagenticai.api.chat_locks import ChatLocks
 from src.langgraphagenticai.api.services import AppServices, default_services
 from src.langgraphagenticai.api.store import DEFAULT_TITLE
-from src.langgraphagenticai.api.streaming import pending_interrupt, read_thread, history_from_messages, run_events, sse
+from src.langgraphagenticai.api.streaming import (
+    chat_usage,
+    history_from_messages,
+    pending_interrupt,
+    read_thread,
+    run_events,
+    sse,
+)
 from src.langgraphagenticai.news_archive import entry_path, is_entry, list_entries, migrate_legacy_files
 from src.langgraphagenticai.nodes.ai_news_node import DEFAULT_NEWS_TOPIC, MAX_TOPIC_LENGTH
 from src.langgraphagenticai.rag.loader import SUPPORTED_EXTENSIONS
@@ -35,6 +43,10 @@ TITLE_PROMPT = (
     "Reply with the title only, no quotes and no trailing punctuation.\n\nMessage: {content}"
 )
 NEWS_RUN_PREFIX = "news-"
+TITLE_WAIT_SECONDS = 3  # the title usually finishes before the reply; never wait longer than this
+MAX_UPLOAD_FILES = 20
+MAX_UPLOAD_MB = 25  # per file
+UPLOAD_READ_CHUNK = 1024 * 1024
 CHAT_BUSY = "This chat is still answering. Wait for it to finish, then try again."
 
 
@@ -142,6 +154,8 @@ def create_app(services: AppServices | None = None) -> FastAPI:
             except Exception as error:  # surface errors to the UI instead of a broken stream
                 yield sse("error", {"message": str(error)})
             finally:
+                # Stop the run and let it clean up (e.g. save a stopped reply) before the chat lock is freed.
+                events.close()
                 if on_finish:
                     on_finish()
             yield sse("done", {})
@@ -155,13 +169,31 @@ def create_app(services: AppServices | None = None) -> FastAPI:
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
-    def make_title(model, content):
+    def make_title(content):
         try:
-            reply = services.llm_factory(model).invoke(TITLE_PROMPT.format(content=content[:1000]))
+            reply = services.llm_factory(services.title_model).invoke(TITLE_PROMPT.format(content=content[:1000]))
             title = message_text(reply).strip().strip('"\'').rstrip(".")
             return title[:80] or None
         except Exception:
             return None
+
+    def start_title(chat_id, content, provisional_title):
+        """Write a short AI title in a background thread. It only replaces the provisional title, never a rename."""
+
+        def work():
+            title = make_title(content)
+            current = store.get(chat_id)
+            if title and current and current["title"] == provisional_title:
+                store.update(chat_id, title=title)
+                job.title = title
+
+        job = threading.Thread(target=work, daemon=True)
+        job.title = None
+        job.start()
+        return job
+
+    def usage_of(graph, config):
+        return chat_usage(graph.get_state(config).values.get("messages", []), services.prices)
 
     # ---------- config ----------
     @app.get("/api/config")
@@ -208,6 +240,7 @@ def create_app(services: AppServices | None = None) -> FastAPI:
         messages, pending = read_thread(store.checkpointer, chat_id)
         return {
             "chat": chat,
+            "usage": chat_usage(messages, services.prices),
             "items": history_from_messages(messages),
             "pending": pending,
             "documents": services.list_documents(chat_id),
@@ -224,18 +257,22 @@ def create_app(services: AppServices | None = None) -> FastAPI:
             if pending_interrupt(graph, config) is not None:
                 raise HTTPException(409, "Answer the pending approval first.")
             first_message = chat["title"] == DEFAULT_TITLE
-            store.update(chat_id, model=model, **({"title": body.content[:60]} if first_message else {}))
+            provisional_title = body.content[:60]
+            store.update(chat_id, model=model, **({"title": provisional_title} if first_message else {}))
         except Exception:
             release()
             raise
 
         def events():
-            yield from run_events(graph, {"messages": [HumanMessage(content=body.content)]}, config)
-            if first_message and services.auto_title:
-                title = make_title(model, body.content)
-                if title:
-                    store.update(chat_id, title=title)
-                    yield "title", {"title": title}
+            # The title is written by the cheap title model at the same time as the reply,
+            # so it never holds up the end of the stream.
+            title_job = start_title(chat_id, body.content, provisional_title) if first_message and services.auto_title else None
+            yield from run_events(graph, {"messages": [HumanMessage(content=body.content)]}, config, save_partial=True)
+            yield "usage", usage_of(graph, config)
+            if title_job:
+                title_job.join(timeout=TITLE_WAIT_SECONDS)
+                if title_job.title:
+                    yield "title", {"title": title_job.title}
 
         return stream(events(), on_finish=release)
 
@@ -253,7 +290,11 @@ def create_app(services: AppServices | None = None) -> FastAPI:
         except Exception:
             release()
             raise
-        return stream(run_events(graph, Command(resume={"approved": body.approved}), config), on_finish=release)
+        def events():
+            yield from run_events(graph, Command(resume={"approved": body.approved}), config, save_partial=True)
+            yield "usage", usage_of(graph, config)
+
+        return stream(events(), on_finish=release)
 
     @app.post("/api/chats/{chat_id}/documents")
     def upload_documents(chat_id: str, files: list[UploadFile] = File(...)):

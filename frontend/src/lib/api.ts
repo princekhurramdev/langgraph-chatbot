@@ -10,6 +10,14 @@ export interface Chat {
   instructions: string
 }
 
+/** Tokens used by a chat's replies; cost (USD) only when prices are set in app_config.ini. */
+export interface Usage {
+  input_tokens: number
+  output_tokens: number
+  total_tokens: number
+  cost: number | null
+}
+
 export interface Config {
   models: string[]
   modes: { id: Mode; label: string; description: string }[]
@@ -61,6 +69,7 @@ export interface ChatHistory {
   items: Item[]
   pending: ToolApproval | null
   documents: string[]
+  usage: Usage
 }
 
 export interface NewsFile {

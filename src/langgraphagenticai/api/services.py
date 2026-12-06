@@ -44,12 +44,17 @@ class AppServices:
     web_tools: list | None = None  # injected in tests
     tavily_client: Any = None  # injected in tests
     auto_title: bool = True
+    title_model: str | None = None  # model for auto-titles; None = the first model
+    prices: dict = field(default_factory=dict)  # model -> (input, output) USD per 1M tokens
     max_history_tokens: int | None = None  # None = send the whole conversation to the model
     max_cached_graphs: int = MAX_CACHED_GRAPHS
     max_cached_indexes: int = MAX_CACHED_INDEXES
     _graphs: OrderedDict = field(default_factory=OrderedDict)
     _indexes: OrderedDict = field(default_factory=OrderedDict)
     _lock: threading.RLock = field(default_factory=threading.RLock)
+
+    def __post_init__(self):
+        self.title_model = self.title_model or self.models[0]
 
     # ---------- graphs ----------
     def graph(self, usecase, model, *, ask_before_search=True, review_news=True, chat_id=None):
@@ -168,7 +173,8 @@ def default_services() -> AppServices:
     data_dir = settings.DATA_DIR
 
     def llm_factory(model):
-        return ChatOpenAI(api_key=settings.openai_api_key(), model=model, streaming=True)
+        # stream_usage: each reply records its token counts, shown per chat in the UI
+        return ChatOpenAI(api_key=settings.openai_api_key(), model=model, streaming=True, stream_usage=True)
 
     def embeddings_factory():
         return OpenAIEmbeddings(api_key=settings.openai_api_key(), model=config.get_embedding_model())
@@ -180,4 +186,6 @@ def default_services() -> AppServices:
         embeddings_factory=embeddings_factory,
         index_dir=data_dir / "indexes",
         max_history_tokens=config.get_max_history_tokens(),
+        title_model=config.get_title_model(),
+        prices=config.get_model_prices(),
     )

@@ -234,6 +234,7 @@ export default function App() {
               sidebarOpen={sidebarOpen}
               canExport={chat.items.length > 0}
               hasInstructions={instructions.length > 0}
+              usage={chatId ? chat.usage : null}
               onEditInstructions={() => setEditingInstructions(true)}
               onOpenSidebar={() => setSidebarOpen(true)}
               onModelChange={handleModelChange}

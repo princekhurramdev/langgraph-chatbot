@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { Config, Mode } from '../lib/api'
 import { cn } from '../lib/utils'
 import { OrbLogo } from './OrbLogo'
-import { MODE_ICONS } from './TopBar'
+import { MODE_ICONS } from './modeIcons'
 import { Menu, MenuContent, MenuItem, MenuLabel, MenuTrigger, Switch } from './ui'
 
 interface ComposerProps {
