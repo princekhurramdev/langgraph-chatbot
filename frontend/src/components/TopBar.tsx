@@ -5,7 +5,7 @@ import { cn } from '../lib/utils'
 import { Menu, MenuContent, MenuItem, MenuLabel, MenuTrigger } from './ui'
 
 const pill =
-  'inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-full border border-line bg-frame/40 px-3.5 py-1.5 text-[13px] backdrop-blur transition-colors hover:bg-surface data-[state=open]:bg-surface disabled:opacity-40 disabled:hover:bg-transparent'
+  'inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-full border border-line bg-frame/40 px-2.5 py-1.5 sm:px-3.5 text-[13px] backdrop-blur transition-colors hover:bg-surface data-[state=open]:bg-surface disabled:opacity-40 disabled:hover:bg-transparent'
 
 interface TopBarProps {
   config?: Config
@@ -26,9 +26,9 @@ export function TopBar(props: TopBarProps) {
   const { config, model, theme } = props
 
   return (
-    <header className="relative z-10 flex shrink-0 items-center gap-2 px-4 pt-4 pb-2 sm:px-6">
+    <header className="relative z-10 flex shrink-0 items-center gap-1.5 px-3 pt-4 pb-2 sm:gap-2 sm:px-6">
       {!props.sidebarOpen && (
-        <button type="button" onClick={props.onOpenSidebar} className={cn(pill, 'px-2.5')} title="Open sidebar" aria-label="Open sidebar">
+        <button type="button" onClick={props.onOpenSidebar} className={cn(pill, 'px-2.5 sm:px-2.5')} title="Open sidebar" aria-label="Open sidebar">
           <PanelLeft className="size-4" />
         </button>
       )}
@@ -36,7 +36,7 @@ export function TopBar(props: TopBarProps) {
       <ModelPicker models={config?.models ?? []} model={model} onChange={props.onModelChange} />
       {config && <KeyWarning keys={config.keys} />}
 
-      <div className="ml-auto flex items-center gap-2">
+      <div className="ml-auto flex items-center gap-1.5 sm:gap-2">
         {props.usage && props.usage.total_tokens > 0 && <UsagePill usage={props.usage} />}
 
         <button
@@ -59,11 +59,11 @@ export function TopBar(props: TopBarProps) {
           title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
           aria-label="Dark mode"
         >
-          <Sun className={cn('size-4', theme === 'light' ? 'text-fg' : 'text-muted')} />
-          <span className={cn('relative h-5 w-9 rounded-full transition-colors', theme === 'dark' ? 'bg-accent' : 'bg-surface-2')}>
+          <Sun className={cn('size-4', theme === 'light' ? 'text-fg' : 'hidden text-muted sm:block')} />
+          <span className={cn('relative hidden h-5 w-9 rounded-full sm:block transition-colors', theme === 'dark' ? 'bg-accent' : 'bg-surface-2')}>
             <span className={cn('absolute top-0.5 left-0.5 size-4 rounded-full bg-white shadow transition-transform', theme === 'dark' && 'translate-x-4')} />
           </span>
-          <Moon className={cn('size-4', theme === 'dark' ? 'text-fg' : 'text-muted')} />
+          <Moon className={cn('size-4', theme === 'dark' ? 'text-fg' : 'hidden text-muted sm:block')} />
         </button>
 
         <button type="button" className={pill} onClick={props.onExport} disabled={!props.canExport} title="Export this chat as Markdown">
@@ -80,7 +80,7 @@ export function ModelPicker({ models, model, onChange }: { models: string[]; mod
     <Menu>
       <MenuTrigger asChild>
         <button type="button" className={pill}>
-          {model || 'Model'}
+          <span className="max-w-28 truncate sm:max-w-none">{model || 'Model'}</span>
           <ChevronDown className="size-4 text-muted" />
         </button>
       </MenuTrigger>
@@ -109,7 +109,7 @@ function UsagePill({ usage }: { usage: Usage }) {
     `Tokens used by this chat's replies: ${usage.input_tokens.toLocaleString()} in, ${usage.output_tokens.toLocaleString()} out.` +
     (usage.cost === null ? ' Add MODEL_PRICES to app_config.ini to see an estimated cost.' : ` Estimated cost: $${usage.cost.toFixed(4)}.`)
   return (
-    <span className={cn(pill, 'cursor-default text-muted hover:bg-frame/40')} title={detail}>
+    <span className={cn(pill, 'hidden cursor-default text-muted hover:bg-frame/40 sm:inline-flex')} title={detail}>
       <Coins className="size-4" />
       {compact.format(usage.total_tokens)}
       <span className="hidden sm:inline">tokens</span>

@@ -64,7 +64,7 @@ export function LoginPage({ onSignedIn }: { onSignedIn: (user: User) => void }) 
         </button>
       </header>
 
-      <main className="relative z-10 mx-auto grid w-full max-w-6xl flex-1 items-center gap-16 px-6 pb-14 lg:grid-cols-[1fr_440px] lg:px-10">
+      <main className="relative z-10 mx-auto grid w-full max-w-6xl flex-1 grid-cols-[minmax(0,1fr)] items-center gap-16 px-4 pb-14 sm:px-6 lg:grid-cols-[1fr_440px] lg:px-10">
         {/* Left: what the app is (desktop only) */}
         <section className="hidden animate-fade-up lg:block">
           <span className="inline-flex items-center gap-2 rounded-full border border-line bg-surface/60 px-3 py-1 text-xs text-muted backdrop-blur">
@@ -98,7 +98,7 @@ export function LoginPage({ onSignedIn }: { onSignedIn: (user: User) => void }) 
         <section className="relative mx-auto w-full max-w-[440px] animate-fade-up">
           <span aria-hidden className="login-ball -top-10 -right-8 size-36" />
           <span aria-hidden className="login-ball -bottom-8 -left-10 size-28 opacity-80" />
-          <div className="glass-card relative rounded-[28px] px-8 pt-9 pb-8 sm:px-10">
+          <div className="glass-card relative rounded-[28px] px-5 pt-9 pb-8 sm:px-10">
             <div className="flex flex-col items-center text-center">
               <span className="flex size-16 items-center justify-center rounded-2xl border border-line bg-surface/80 shadow-[0_10px_30px_-12px_var(--glow-1)]">
                 <OrbLogo size={34} />

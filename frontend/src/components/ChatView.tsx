@@ -73,8 +73,8 @@ export function ChatView(props: ChatViewProps) {
   if (items.length === 0 && !busy) {
     return (
       <div className="flex flex-1 flex-col overflow-y-auto px-4 pb-6 sm:px-6">
-        <div className="flex flex-1 flex-col items-center justify-center gap-6 py-10 animate-fade-up">
-          <div className="orb" />
+        <div className="flex flex-1 flex-col items-center justify-center gap-6 py-10 animate-fade-up [@media(max-height:500px)]:gap-2 [@media(max-height:500px)]:py-2">
+          <div className="orb [@media(max-height:500px)]:hidden" />
           <h1 className="text-center text-2xl font-normal tracking-tight sm:text-[28px]">Ready to Create Something New?</h1>
         </div>
 

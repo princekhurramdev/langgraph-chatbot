@@ -61,6 +61,20 @@ body,
   height: 100%;
 }
 
+/* The visible height on phones, without the part hidden behind the browser's address bar */
+#root {
+  height: 100dvh;
+}
+
+/* iPhones zoom the page when a field with text under 16px is tapped */
+@media (pointer: coarse) {
+  input,
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
+}
+
 body {
   @apply bg-frame text-fg font-sans antialiased;
   transition: background-color 0.2s ease, color 0.2s ease;
@@ -230,6 +244,18 @@ body {
 }
 .markdown th {
   font-weight: 600;
+}
+
+/* Keep words whole in tables; on phones and tablets a wide table scrolls sideways */
+.markdown th,
+.markdown td {
+  overflow-wrap: break-word;
+}
+@media (max-width: 1023px) {
+  .markdown table {
+    display: block;
+    overflow-x: auto;
+  }
 }
 .markdown hr {
   border-color: var(--line);

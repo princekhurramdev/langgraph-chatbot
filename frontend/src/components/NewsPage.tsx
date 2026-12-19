@@ -94,7 +94,7 @@ export function NewsPage({ model, sidebarOpen, onOpenSidebar }: { model: string;
               type="button"
               onClick={fetchNews}
               disabled={busy}
-              className="ml-auto inline-flex items-center gap-2 rounded-full bg-accent px-5 py-2 text-sm font-medium text-white shadow-lg shadow-accent/25 transition-opacity hover:opacity-85 disabled:opacity-40"
+              className="ml-auto inline-flex w-full items-center justify-center gap-2 rounded-full sm:w-auto bg-accent px-5 py-2 text-sm font-medium text-white shadow-lg shadow-accent/25 transition-opacity hover:opacity-85 disabled:opacity-40"
             >
               <OrbLogo size={18} spinning={phase.kind === 'fetching'} className="ring-2 ring-white/70" />
               Fetch latest news
@@ -151,7 +151,7 @@ export function NewsPage({ model, sidebarOpen, onOpenSidebar }: { model: string;
               {saved.isLoading ? (
                 <Loader2 className="size-5 animate-spin text-muted" />
               ) : saved.data?.markdown ? (
-                <div className="rounded-2xl border border-line p-6">
+                <div className="rounded-2xl border border-line p-4 sm:p-6">
                   <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-faint">
                     <span>
                       Saved {new Date((saved.data.updated_at ?? 0) * 1000).toLocaleString()} · AINews/{frequency}/{saved.data.entry}.md
