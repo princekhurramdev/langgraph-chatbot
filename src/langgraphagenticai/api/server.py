@@ -3,13 +3,14 @@
 Run (dev):  python -m uvicorn src.langgraphagenticai.api.server:create_app --factory --port 8000
 """
 
-import logging
-import os
-import time
+import threading
 import uuid
+import weakref
+from typing import Annotated
 
-from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from langchain_core.messages import HumanMessage
@@ -17,14 +18,22 @@ from langgraph.types import Command
 from pydantic import BaseModel, Field
 
 from src.langgraphagenticai.api import settings
-from src.langgraphagenticai.api.auth import AuthError
-from src.langgraphagenticai.api.rate_limit import DAY, HOUR, MINUTE, RateLimited, Rule
+from src.langgraphagenticai.api.auth import SESSION_COOKIE, AuthStore, LoginThrottle
+from src.langgraphagenticai.api.chat_locks import ChatLocks
 from src.langgraphagenticai.api.services import AppServices, default_services
-from src.langgraphagenticai.api.store import DEFAULT_TITLE, LOCAL_USER
-from src.langgraphagenticai.api.usage import UsageCounter
-from src.langgraphagenticai.api.streaming import pending_interrupt, read_thread, history_from_messages, run_events, sse
+from src.langgraphagenticai.api.store import DEFAULT_TITLE
+from src.langgraphagenticai.api.streaming import (
+    chat_usage,
+    history_from_messages,
+    pending_interrupt,
+    read_thread,
+    run_events,
+    sse,
+)
+from src.langgraphagenticai.news_archive import entry_path, is_entry, list_entries, migrate_legacy_files
+from src.langgraphagenticai.nodes.ai_news_node import DEFAULT_NEWS_TOPIC, MAX_TOPIC_LENGTH
 from src.langgraphagenticai.rag.loader import SUPPORTED_EXTENSIONS
-from src.langgraphagenticai.utils import message_text
+from src.langgraphagenticai.utils import message_text, read_text_file
 
 MODE_INFO = [
     {"id": "chat", "label": "Chat", "description": "Talk with the model"},
@@ -35,30 +44,40 @@ TITLE_PROMPT = (
     "Write a short title of 3 to 6 words for a conversation that starts with the message below. "
     "Reply with the title only, no quotes and no trailing punctuation.\n\nMessage: {content}"
 )
+NEWS_RUN_PREFIX = "news-"
+TITLE_WAIT_SECONDS = 3  # the title usually finishes before the reply; never wait longer than this
+MAX_UPLOAD_FILES = 20
+MAX_UPLOAD_MB = 25  # per file
+UPLOAD_READ_CHUNK = 1024 * 1024
+CHAT_BUSY = "This chat is still answering. Wait for it to finish, then try again."
+SIGN_IN_FIRST = "Sign in first."
+OPEN_API_PATHS = ("/api/auth/",)  # everything else under /api needs a signed-in user
 
 
-log = logging.getLogger("app")
+class Register(BaseModel):
+    username: str = Field(max_length=64)
+    email: str = Field(default="", max_length=254)
+    password: str = Field(max_length=400)
+    remember: bool = True
 
 
-def configure_logging():
-    """One readable log line per event; LOG_LEVEL in .env (default INFO)."""
-    if not log.handlers:
-        handler = logging.StreamHandler()
-        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(message)s", "%Y-%m-%d %H:%M:%S"))
-        log.addHandler(handler)
-        log.propagate = False
-    log.setLevel(os.getenv("LOG_LEVEL", "INFO").upper())
+class Login(BaseModel):
+    login: str = Field(min_length=1, max_length=254)  # username or email
+    password: str = Field(min_length=1, max_length=400)
+    remember: bool = False
 
 
 class CreateChat(BaseModel):
     mode: str = "chat"
     model: str | None = None
+    instructions: str = Field(default="", max_length=4000)
 
 
 class UpdateChat(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=120)
     mode: str | None = None
     model: str | None = None
+    instructions: str | None = Field(default=None, max_length=4000)
 
 
 class SendMessage(BaseModel):
@@ -75,108 +94,74 @@ class ResumeChat(BaseModel):
 
 class StartNews(BaseModel):
     frequency: str
+    review: bool = True
+    model: str | None = None
+    topic: str | None = Field(default=None, max_length=MAX_TOPIC_LENGTH)
+
+
+class ResumeNews(BaseModel):
+    action: str  # "save" | "discard"
+    summary: str | None = None
     model: str | None = None
 
 
 def create_app(services: AppServices | None = None) -> FastAPI:
-    configure_logging()
     services = services or default_services()
     app = FastAPI(title="LangGraph AI Assistant")
-
-    @app.middleware("http")
-    async def log_requests(request: Request, call_next):
-        """Give every request an id (X-Request-ID) and log method, path, status and time for /api calls."""
-        request_id = request.headers.get("x-request-id") or uuid.uuid4().hex[:12]
-        request.state.request_id = request_id
-        start = time.perf_counter()
-        try:
-            response = await call_next(request)
-        except Exception:
-            log.exception("%s %s failed id=%s", request.method, request.url.path, request_id)
-            raise
-        response.headers["X-Request-ID"] = request_id
-        if request.url.path.startswith("/api/"):
-            level = logging.WARNING if response.status_code >= 400 else logging.INFO
-            log.log(level, "%s %s %s %.0fms id=%s", request.method, request.url.path,
-                    response.status_code, (time.perf_counter() - start) * 1000, request_id)
-        return response
     app.state.services = services
+    store = services.store
+    auth = AuthStore(store.db_path)
+    throttle = LoginThrottle()
+    app.state.auth = auth
+
+    # Added first, so it runs innermost: after the host check and CORS.
+    @app.middleware("http")
+    async def require_sign_in(request: Request, call_next):
+        path = request.url.path
+        if path.startswith("/api/") and not path.startswith(OPEN_API_PATHS) and request.method != "OPTIONS":
+            user = auth.user_for_token(request.cookies.get(SESSION_COOKIE))
+            if user is None:
+                return JSONResponse({"detail": SIGN_IN_FIRST}, status_code=401)
+            request.state.user = user
+        return await call_next(request)
+
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.ALLOWED_HOSTS)
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=settings.cors_origins(),  # CORS_ORIGINS in .env, e.g. the Vercel site's address
+        allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
         allow_methods=["*"],
         allow_headers=["*"],
-        expose_headers=["Retry-After", "X-Request-ID"],
+        allow_credentials=True,
     )
-    store = services.store
-    limits = services.limits
-    auth = services.auth
-
-    # ---------- login ----------
-    def current_user(request: Request) -> str:
-        """The signed-in user's id; "local" when login is off. 401 without a valid Supabase token."""
-        if auth is None:
-            return LOCAL_USER
-        header = request.headers.get("authorization", "")
-        token = header[7:].strip() if header.lower().startswith("bearer ") else ""
-        try:
-            user = auth.verify(token)
-        except AuthError as error:
-            raise HTTPException(401, str(error)) from error
-        request.state.user_id = user.id
-        return user.id
-
-    # ---------- usage limits ----------
-    messages_per_minute = Rule("messages-minute", limits.messages_per_minute, MINUTE,
-                               "You've sent too many messages. Try again in {wait}.")
-    messages_per_day = Rule("messages-day", limits.messages_per_day, DAY,
-                            "You've reached today's message limit. Try again in {wait}.")
-    uploads_per_hour = Rule("uploads-hour", limits.uploads_per_hour, HOUR,
-                            "Too many document uploads. Try again in {wait}.")
-    news_runs_per_day = Rule("news-day", limits.news_runs_per_day, DAY,
-                             "Today's news fetch limit has been reached. Try again in {wait}.")
-    daily_cap = Rule("ai-requests-day", limits.daily_ai_request_cap, DAY,
-                     "The app has reached its daily AI usage limit. Try again in {wait}.")
-
-    @app.exception_handler(RateLimited)
-    def rate_limited(request: Request, error: RateLimited):
-        log.warning("Rate limit %s reached for %s (retry in %ss)", error.rule.name, visitor(request), error.retry_after)
-        return JSONResponse(
-            status_code=429,
-            content={"detail": str(error), "retry_after": error.retry_after},
-            headers={"Retry-After": str(error.retry_after)},
-        )
-
-    def visitor(request: Request) -> str:
-        """Who the limits count against: the signed-in user, else the IP address. Behind a proxy
-        (TRUST_PROXY=true) the IP is the last X-Forwarded-For entry, the one the proxy added itself;
-        earlier entries can be faked by the visitor."""
-        user_id = getattr(request.state, "user_id", None)
-        if user_id:
-            return f"user:{user_id}"
-        if limits.trust_proxy:
-            forwarded = [part.strip() for part in request.headers.get("x-forwarded-for", "").split(",") if part.strip()]
-            if forwarded:
-                return f"ip:{forwarded[-1]}"
-        return f"ip:{request.client.host if request.client else 'unknown'}"
-
-    def limit(*checks):
-        """Count one paid request; raises RateLimited (HTTP 429) when a limit is reached."""
-        if limits.enabled:
-            services.limiter.hit([*checks, (daily_cap, "all")])
+    chat_locks = ChatLocks()
+    app.state.chat_locks = chat_locks
+    # Old one-file summaries move to AINews/{frequency}/YYYY-MM-DD.md; unfinished news runs are dropped.
+    migrate_legacy_files(services.news_dir, settings.NEWS_FREQUENCIES)
+    store.delete_threads(NEWS_RUN_PREFIX)
 
     # ---------- helpers ----------
-    def get_chat_or_404(chat_id, user_id):
+    def signed_in_user(request: Request) -> dict:
+        user = getattr(request.state, "user", None)
+        if user is None:
+            raise HTTPException(401, SIGN_IN_FIRST)
+        return user
+
+    User = Annotated[dict, Depends(signed_in_user)]
+
+    def get_chat_or_404(chat_id, user):
         chat = store.get(chat_id)
-        if chat is None or chat.get("user_id", LOCAL_USER) != user_id:  # someone else's chat looks missing
+        if chat is None or chat.get("user_id") != user["id"]:  # someone else's chat looks the same as no chat
             raise HTTPException(404, "Chat not found")
         return chat
 
+    def start_session(response, user, remember):
+        token, max_age = auth.create_session(user["id"], remember)
+        response.set_cookie(SESSION_COOKIE, token, max_age=max_age, httponly=True, samesite="lax", path="/")
+        return user
+
     def pick_model(model):
-        available = services.available_models()
-        if not model or (model not in available and model in services.models):
-            return available[0]  # no model chosen, or a configured one this key can't use: use the default
-        if model not in available:
+        model = model or services.models[0]
+        if model not in services.models:
             raise HTTPException(400, f"Unknown model: {model}")
         return model
 
@@ -193,81 +178,133 @@ def create_app(services: AppServices | None = None) -> FastAPI:
             raise HTTPException(400, "Upload at least one document to this chat first.")
         return services.graph(usecase, model, ask_before_search=ask_before_search, chat_id=chat["id"])
 
-    def stream(events):
+    def chat_config(chat):
+        return {"configurable": {"thread_id": chat["id"], "instructions": chat.get("instructions") or ""}}
+
+    def lock_chat(chat_id):
+        token = chat_locks.acquire(chat_id)
+        if token is None:
+            raise HTTPException(409, CHAT_BUSY)
+        return lambda: chat_locks.release(chat_id, token)
+
+    def stream(events, on_finish=None):
+        """
+        Stream (event, data) pairs as SSE. on_finish runs once when the stream ends, is
+        stopped by the client, or is never started (then when the generator is garbage collected).
+        """
+
         def body():
             try:
                 for event, data in events:
                     yield sse(event, data)
             except Exception as error:  # surface errors to the UI instead of a broken stream
-                log.exception("Error while streaming a reply")
                 yield sse("error", {"message": str(error)})
+            finally:
+                # Stop the run and let it clean up (e.g. save a stopped reply) before the chat lock is freed.
+                events.close()
+                if on_finish:
+                    on_finish()
             yield sse("done", {})
 
+        generator = body()
+        if on_finish:
+            weakref.finalize(generator, on_finish)
         return StreamingResponse(
-            body(),
+            generator,
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
-    def counted(kind, chat_id, model, counter, events, user_id=None):
-        """Pass the events through, then save the tokens the run used (even if it was stopped)."""
+    def make_title(content):
         try:
-            yield from events
-        finally:
-            if counter.total:
-                store.record_usage(kind, chat_id, model, counter.input_tokens, counter.output_tokens, user_id=user_id)
-
-    def run_config(thread_id, counter):
-        return {"configurable": {"thread_id": thread_id}, "callbacks": [counter]}
-
-    def make_title(model, content, chat_id=None, user_id=None):
-        counter = UsageCounter()
-        try:
-            reply = services.llm_factory(model).invoke(
-                TITLE_PROMPT.format(content=content[:1000]), config={"callbacks": [counter]}
-            )
+            reply = services.llm_factory(services.title_model).invoke(TITLE_PROMPT.format(content=content[:1000]))
             title = message_text(reply).strip().strip('"\'').rstrip(".")
             return title[:80] or None
         except Exception:
             return None
-        finally:
-            if counter.total:
-                store.record_usage("title", chat_id, model, counter.input_tokens, counter.output_tokens, user_id=user_id)
+
+    def start_title(chat_id, content, provisional_title):
+        """Write a short AI title in a background thread. It only replaces the provisional title, never a rename."""
+
+        def work():
+            title = make_title(content)
+            current = store.get(chat_id)
+            if title and current and current["title"] == provisional_title:
+                store.update(chat_id, title=title)
+                job.title = title
+
+        job = threading.Thread(target=work, daemon=True)
+        job.title = None
+        job.start()
+        return job
+
+    def usage_of(graph, config):
+        return chat_usage(graph.get_state(config).values.get("messages", []), services.prices)
+
+    # ---------- accounts ----------
+    @app.get("/api/auth/status")
+    def auth_status():
+        return {"has_users": auth.count_users() > 0}
+
+    @app.get("/api/auth/me")
+    def me(request: Request):
+        user = auth.user_for_token(request.cookies.get(SESSION_COOKIE))
+        if user is None:
+            raise HTTPException(401, SIGN_IN_FIRST)
+        return user
+
+    @app.post("/api/auth/register", status_code=201)
+    def register(body: Register, response: Response):
+        first = auth.count_users() == 0
+        try:
+            user = auth.create_user(body.username, body.email, body.password)
+        except ValueError as error:
+            raise HTTPException(400, str(error)) from error
+        if first:  # chats from before accounts existed belong to the first account
+            store.claim_unowned(user["id"])
+        return start_session(response, user, body.remember)
+
+    @app.post("/api/auth/login")
+    def login(body: Login, response: Response):
+        wait = throttle.seconds_locked(body.login)
+        if wait:
+            raise HTTPException(429, f"Too many wrong passwords. Try again in {wait} seconds.")
+        user = auth.authenticate(body.login, body.password)
+        if user is None:
+            throttle.failed(body.login)
+            raise HTTPException(401, "Wrong username, email or password.")
+        throttle.succeeded(body.login)
+        return start_session(response, user, body.remember)
+
+    @app.post("/api/auth/logout", status_code=204)
+    def logout(request: Request, response: Response):
+        auth.delete_session(request.cookies.get(SESSION_COOKIE))
+        response.delete_cookie(SESSION_COOKIE, path="/")
 
     # ---------- config ----------
     @app.get("/api/config")
     def get_config():
         return {
-            "models": services.available_models(),
+            "models": services.models,
             "modes": MODE_INFO,
             "upload_types": [f".{ext}" for ext in SUPPORTED_EXTENSIONS],
             "keys": {"openai": bool(services.openai_key()), "tavily": bool(services.tavily_key())},
-            # The React app signs in with these (both are public values, safe to send to the browser).
-            "auth": {
-                "enabled": auth is not None,
-                "supabase_url": auth.url if auth else None,
-                "publishable_key": auth.publishable_key if auth else None,
-            },
+            "news_default_topic": DEFAULT_NEWS_TOPIC,
         }
-
-    @app.get("/api/usage")
-    def get_usage(user: str = Depends(current_user)):
-        """OpenAI tokens used: today, last 7 days, all time, by model and by kind (with login: your own)."""
-        return store.usage_summary(user_id=user if auth else None)
 
     # ---------- chats ----------
     @app.get("/api/chats")
-    def list_chats(user: str = Depends(current_user)):
-        return store.list(user)
+    def list_chats(user: User):
+        return store.list(user["id"])
 
     @app.post("/api/chats", status_code=201)
-    def create_chat(body: CreateChat, user: str = Depends(current_user)):
+    def create_chat(body: CreateChat, user: User):
         if body.mode not in settings.CHAT_MODES:
             raise HTTPException(400, f"Unknown mode: {body.mode}")
-        return store.create(body.mode, pick_model(body.model), user_id=user)
+        return store.create(body.mode, pick_model(body.model), instructions=body.instructions.strip(), user_id=user["id"])
 
     @app.patch("/api/chats/{chat_id}")
-    def update_chat(chat_id: str, body: UpdateChat, user: str = Depends(current_user)):
+    def update_chat(chat_id: str, body: UpdateChat, user: User):
         get_chat_or_404(chat_id, user)
         if body.mode is not None and body.mode not in settings.CHAT_MODES:
             raise HTTPException(400, f"Unknown mode: {body.mode}")
@@ -276,81 +313,89 @@ def create_app(services: AppServices | None = None) -> FastAPI:
         return store.update(chat_id, **body.model_dump(exclude_none=True))
 
     @app.delete("/api/chats/{chat_id}", status_code=204)
-    def delete_chat(chat_id: str, user: str = Depends(current_user)):
+    def delete_chat(chat_id: str, user: User):
         get_chat_or_404(chat_id, user)
-        services.delete_chat_data(chat_id)  # documents first (in Postgres they belong to the chat row)
+        if chat_locks.is_running(chat_id):
+            raise HTTPException(409, CHAT_BUSY)
         store.delete(chat_id)
+        services.delete_chat_data(chat_id)
 
     @app.get("/api/chats/{chat_id}/messages")
-    def get_messages(chat_id: str, user: str = Depends(current_user)):
+    def get_messages(chat_id: str, user: User):
         chat = get_chat_or_404(chat_id, user)
         messages, pending = read_thread(store.checkpointer, chat_id)
         return {
             "chat": chat,
+            "usage": chat_usage(messages, services.prices),
             "items": history_from_messages(messages),
             "pending": pending,
             "documents": services.list_documents(chat_id),
         }
 
     @app.post("/api/chats/{chat_id}/messages")
-    def send_message(chat_id: str, body: SendMessage, request: Request, user: str = Depends(current_user)):
-        if len(body.content) > limits.max_message_chars:
-            raise HTTPException(400, f"Your message is too long. The limit is {limits.max_message_chars:,} characters.")
+    def send_message(chat_id: str, body: SendMessage, user: User):
         chat = get_chat_or_404(chat_id, user)
         model = pick_model(body.model or chat["model"])
         graph = chat_graph(chat, model, body.ask_before_search)
-        counter = UsageCounter()
-        config = run_config(chat_id, counter)
-        if pending_interrupt(graph, config) is not None:
-            raise HTTPException(409, "Answer the pending approval first.")
-        who = visitor(request)
-        limit((messages_per_minute, who), (messages_per_day, who))
-
-        first_message = chat["title"] == DEFAULT_TITLE
-        store.update(chat_id, model=model, **({"title": body.content[:60]} if first_message else {}))
+        config = chat_config(chat)
+        release = lock_chat(chat_id)
+        try:
+            if pending_interrupt(graph, config) is not None:
+                raise HTTPException(409, "Answer the pending approval first.")
+            first_message = chat["title"] == DEFAULT_TITLE
+            provisional_title = body.content[:60]
+            store.update(chat_id, model=model, **({"title": provisional_title} if first_message else {}))
+        except Exception:
+            release()
+            raise
 
         def events():
-            yield from counted(chat["mode"], chat_id, model, counter,
-                               run_events(graph, {"messages": [HumanMessage(content=body.content)]}, config),
-                               user_id=user)
-            if first_message and services.auto_title:
-                title = make_title(model, body.content, chat_id, user)
-                if title:
-                    store.update(chat_id, title=title)
-                    yield "title", {"title": title}
+            # The title is written by the cheap title model at the same time as the reply,
+            # so it never holds up the end of the stream.
+            title_job = start_title(chat_id, body.content, provisional_title) if first_message and services.auto_title else None
+            yield from run_events(graph, {"messages": [HumanMessage(content=body.content)]}, config, save_partial=True)
+            yield "usage", usage_of(graph, config)
+            if title_job:
+                title_job.join(timeout=TITLE_WAIT_SECONDS)
+                if title_job.title:
+                    yield "title", {"title": title_job.title}
 
-        return stream(events())
+        return stream(events(), on_finish=release)
 
     @app.post("/api/chats/{chat_id}/resume")
-    def resume_chat(chat_id: str, body: ResumeChat, request: Request, user: str = Depends(current_user)):
+    def resume_chat(chat_id: str, body: ResumeChat, user: User):
         chat = get_chat_or_404(chat_id, user)
         model = pick_model(body.model or chat["model"])
         graph = chat_graph(chat, model, body.ask_before_search)
-        counter = UsageCounter()
-        config = run_config(chat_id, counter)
-        if pending_interrupt(graph, config) is None:
-            raise HTTPException(409, "Nothing is waiting for approval.")
-        who = visitor(request)
-        limit((messages_per_minute, who), (messages_per_day, who))
-        store.update(chat_id)
-        return stream(counted(chat["mode"], chat_id, model, counter,
-                              run_events(graph, Command(resume={"approved": body.approved}), config),
-                              user_id=user))
+        config = chat_config(chat)
+        release = lock_chat(chat_id)
+        try:
+            if pending_interrupt(graph, config) is None:
+                raise HTTPException(409, "Nothing is waiting for approval.")
+            store.update(chat_id)
+        except Exception:
+            release()
+            raise
+        def events():
+            yield from run_events(graph, Command(resume={"approved": body.approved}), config, save_partial=True)
+            yield "usage", usage_of(graph, config)
+
+        return stream(events(), on_finish=release)
 
     @app.post("/api/chats/{chat_id}/documents")
-    def upload_documents(request: Request, chat_id: str, files: list[UploadFile] = File(...),
-                         user: str = Depends(current_user)):
+    def upload_documents(chat_id: str, user: User, files: list[UploadFile] = File(...)):
         chat = get_chat_or_404(chat_id, user)
         if chat["mode"] != "docs":
             raise HTTPException(400, "Documents can only be added to Docs chats.")
         require_keys("Chat with Docs")
+        if len(files) > MAX_UPLOAD_FILES:
+            raise HTTPException(400, f"Upload at most {MAX_UPLOAD_FILES} files at a time.")
         payload = []
         for upload in files:
             name = upload.filename or "document"
             if not name.lower().endswith(tuple(f".{ext}" for ext in SUPPORTED_EXTENSIONS)):
                 raise HTTPException(400, f"Unsupported file type: {name}")
-            payload.append((name, upload.file.read()))
-        limit((uploads_per_hour, visitor(request)))
+            payload.append((name, read_limited(upload, name)))
         try:
             names, chunks = services.add_documents(chat_id, payload)
         except ValueError as error:
@@ -358,81 +403,97 @@ def create_app(services: AppServices | None = None) -> FastAPI:
         store.update(chat_id)
         return {"documents": names, "chunks": chunks}
 
+    def read_limited(upload, name):
+        """Read an uploaded file, refusing it as soon as it passes MAX_UPLOAD_MB."""
+        limit = MAX_UPLOAD_MB * 1024 * 1024
+        data = bytearray()
+        while chunk := upload.file.read(UPLOAD_READ_CHUNK):
+            data += chunk
+            if len(data) > limit:
+                raise HTTPException(413, f"{name} is larger than {MAX_UPLOAD_MB} MB.")
+        return bytes(data)
+
     @app.delete("/api/chats/{chat_id}/documents/{name}")
-    def remove_document(chat_id: str, name: str, user: str = Depends(current_user)):
+    def remove_document(chat_id: str, name: str, user: User):
         get_chat_or_404(chat_id, user)
+        if chat_locks.is_running(chat_id):
+            raise HTTPException(409, CHAT_BUSY)
         try:
             remaining = services.remove_document(chat_id, name)
-        except KeyError:
-            raise HTTPException(404, f"No document named {name} in this chat.") from None
+        except KeyError as error:
+            raise HTTPException(404, f"Document not found: {name}") from error
         store.update(chat_id)
         return {"documents": remaining}
 
-    # ---------- AI News (shared by everyone; reading needs a sign-in when login is on) ----------
-    news_store = services.news_store
-
+    # ---------- AI News ----------
     def check_frequency(frequency):
         if frequency not in settings.NEWS_FREQUENCIES:
             raise HTTPException(400, f"Unknown frequency: {frequency}")
 
     @app.get("/api/news/{frequency}")
-    def get_news(frequency: str, user: str = Depends(current_user)):
+    def get_news(frequency: str, entry: str | None = Query(default=None)):
+        """A saved summary (the latest one unless `entry` names a date) and the list of saved dates."""
         check_frequency(frequency)
-        latest = news_store.latest(frequency)
-        if latest is None:
-            return {"frequency": frequency, "markdown": None, "updated_at": None, "location": None}
-        return {"frequency": frequency, **latest}
-
-    @app.get("/api/news/{frequency}/history")
-    def news_history(frequency: str, user: str = Depends(current_user)):
-        """Past summaries for one frequency, newest first."""
-        check_frequency(frequency)
-        return news_store.history(frequency)
-
-    @app.get("/api/news/{frequency}/history/{entry_id}")
-    def news_history_entry(frequency: str, entry_id: str, user: str = Depends(current_user)):
-        check_frequency(frequency)
-        entry = news_store.entry(frequency, entry_id)
-        if entry is None:
-            raise HTTPException(404, "Summary not found")
-        return {"frequency": frequency, **entry}
+        if entry is not None and not is_entry(entry):
+            raise HTTPException(400, "entry must be a date in YYYY-MM-DD form")
+        entries = list_entries(services.news_dir, frequency)
+        entry = entry or (entries[0] if entries else None)
+        path = entry_path(services.news_dir, frequency, entry) if entry else None
+        if path is None or not path.exists():
+            return {"frequency": frequency, "entry": None, "entries": entries, "markdown": None, "updated_at": None}
+        return {
+            "frequency": frequency,
+            "entry": entry,
+            "entries": entries,
+            "markdown": read_text_file(path),
+            "updated_at": path.stat().st_mtime,
+        }
 
     @app.post("/api/news/runs")
-    def start_news(body: StartNews, user: str = Depends(current_user)):
+    def start_news(body: StartNews):
         frequency = body.frequency.lower()
         check_frequency(frequency)
         require_keys(settings.NEWS_USECASE)
         model = pick_model(body.model)
-        graph = services.graph(settings.NEWS_USECASE, model)
-        run_id = f"news-{uuid.uuid4()}"
-        counter = UsageCounter()
-        config = run_config(run_id, counter)
-
-        if not services.start_news_run(frequency):
-            raise HTTPException(409, f"A {frequency} news fetch is already in progress.")
-        try:
-            cooldown = Rule(f"news-cooldown-{frequency}", 1, limits.news_cooldown_seconds,
-                            f"The {frequency} news was fetched recently. Try again in {{wait}}.")
-            limit((cooldown, "all"), (news_runs_per_day, "all"))
-        except RateLimited:
-            services.finish_news_run(frequency)
-            raise
+        graph = services.graph(settings.NEWS_USECASE, model, review_news=body.review)
+        run_id = f"{NEWS_RUN_PREFIX}{uuid.uuid4()}"
+        config = {"configurable": {"thread_id": run_id}}
+        graph_input = {"messages": [HumanMessage(content=frequency)], "frequency": frequency, "topic": body.topic or ""}
 
         def events():
+            yield "run", {"run_id": run_id}
+            paused = False
             try:
-                yield "run", {"run_id": run_id}
-                yield from counted("news", None, model, counter, run_events(
-                    graph,
-                    {"messages": [HumanMessage(content=frequency)], "frequency": frequency},
-                    config,
-                    nodes={"summarize_news"},
-                ))
-                latest = news_store.latest(frequency)
-                yield "saved", {"frequency": frequency, "location": latest["location"] if latest else None}
+                for event, data in run_events(graph, graph_input, config, nodes={"summarize_news"}):
+                    paused = paused or event == "interrupt"
+                    yield event, data
+                if not paused:
+                    entry = graph.get_state(config).values.get("entry")
+                    yield "saved", {"frequency": frequency, "entry": entry}
             finally:
-                services.finish_news_run(frequency)
+                if not paused:  # finished or failed: its saved state is no longer needed
+                    store.checkpointer.delete_thread(run_id)
 
         return stream(events())
+
+    @app.post("/api/news/runs/{run_id}/resume")
+    def resume_news(run_id: str, body: ResumeNews):
+        if body.action not in ("save", "discard"):
+            raise HTTPException(400, "action must be 'save' or 'discard'")
+        require_keys(settings.NEWS_USECASE)
+        graph = services.graph(settings.NEWS_USECASE, pick_model(body.model), review_news=True)
+        config = {"configurable": {"thread_id": run_id}}
+        release = lock_chat(run_id)  # a double-click on Save must not save twice
+        try:
+            if pending_interrupt(graph, config) is None:
+                raise HTTPException(409, "This news run is not waiting for review.")
+            try:
+                result = graph.invoke(Command(resume=body.model_dump(exclude={"model"})), config)
+            finally:
+                store.checkpointer.delete_thread(run_id)
+        finally:
+            release()
+        return {"status": result.get("status"), "frequency": result.get("frequency"), "entry": result.get("entry")}
 
     # ---------- built React app (production) ----------
     dist = settings.FRONTEND_DIST

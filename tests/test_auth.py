@@ -1,133 +1,160 @@
-"""Login: every API call needs a valid sign-in, and each user only sees their own chats."""
+import sqlite3
 
 import pytest
-from fastapi.testclient import TestClient
-from langchain_core.embeddings import DeterministicFakeEmbedding
 
-from src.langgraphagenticai.api import settings
-from src.langgraphagenticai.api.auth import AuthError, User
-from src.langgraphagenticai.api.server import create_app
-from src.langgraphagenticai.api.services import AppServices
+from src.langgraphagenticai.api.auth import SESSION_COOKIE, AuthStore, LoginThrottle, hash_password, verify_password
 from src.langgraphagenticai.api.store import ChatStore
-from tests.conftest import FakeChatModel
+from tests import test_api
+from tests.test_api import new_chat, sign_in
 
-TOKENS = {"token-ana": User("ana-id", "ana@example.com"), "token-ben": User("ben-id", "ben@example.com")}
-
-
-class FakeAuth:
-    """Stands in for SupabaseAuth: two known tokens, everything else is rejected."""
-
-    url = "https://example.supabase.co"
-    publishable_key = "sb_publishable_test"
-
-    def verify(self, token):
-        if token not in TOKENS:
-            raise AuthError("Sign in to continue.")
-        return TOKENS[token]
+make_client = test_api.make_client  # the same fixture as the API tests
 
 
-@pytest.fixture
-def client(tmp_path):
-    model = FakeChatModel(messages=iter(["Hello!"] * 10))
-    services = AppServices(
-        store=ChatStore(tmp_path / "app.db"),
-        models=["fake-model"],
-        llm_factory=lambda name: model,
-        embeddings_factory=lambda: DeterministicFakeEmbedding(size=32),
-        index_dir=tmp_path / "indexes",
-        news_dir=tmp_path / "news",
-        openai_key=lambda: "test-key",
-        tavily_key=lambda: "test-key",
-        auto_title=False,
-        auth=FakeAuth(),
+def test_passwords_are_salted_hashes():
+    first, second = hash_password("correct horse"), hash_password("correct horse")
+    assert first != second and "correct horse" not in first
+    assert verify_password("correct horse", first)
+    assert not verify_password("wrong horse", first)
+    assert not verify_password("correct horse", "not-a-hash")
+
+
+def test_everything_but_sign_in_needs_a_session(make_client):
+    client = make_client(signed_in=False)
+    assert client.get("/api/chats").status_code == 401
+    assert client.get("/api/config").status_code == 401
+    assert client.get("/api/news/daily").status_code == 401
+    assert client.get("/api/auth/me").status_code == 401
+    assert client.get("/api/auth/status").json() == {"has_users": False}
+
+
+def test_register_login_logout(make_client):
+    client = make_client(signed_in=False)
+    created = client.post("/api/auth/register", json={"username": "Ada", "email": "ada@example.com", "password": "pass word 1"})
+    assert created.status_code == 201
+    assert created.json()["username"] == "Ada"
+    assert "password" not in created.text and "hash" not in created.text
+    assert client.get("/api/auth/me").json()["username"] == "Ada"
+
+    assert client.post("/api/auth/logout").status_code == 204
+    assert client.get("/api/chats").status_code == 401
+
+    wrong = client.post("/api/auth/login", json={"login": "ada", "password": "nope nope"})
+    assert wrong.status_code == 401
+    by_email = client.post("/api/auth/login", json={"login": "ADA@example.com", "password": "pass word 1"})
+    assert by_email.status_code == 200
+    assert client.get("/api/chats").status_code == 200
+
+
+def test_remember_me_sets_a_lasting_cookie(make_client):
+    client = make_client(signed_in=False)
+    client.post("/api/auth/register", json={"username": "ada", "password": "pass word 1"})
+    client.post("/api/auth/logout")
+
+    short = client.post("/api/auth/login", json={"login": "ada", "password": "pass word 1"})
+    assert "Max-Age" not in short.headers["set-cookie"]
+    assert "HttpOnly" in short.headers["set-cookie"] and "samesite=lax" in short.headers["set-cookie"].lower()
+    lasting = client.post("/api/auth/login", json={"login": "ada", "password": "pass word 1", "remember": True})
+    assert "Max-Age=2592000" in lasting.headers["set-cookie"]
+
+
+@pytest.mark.parametrize(
+    "details, message",
+    [
+        ({"username": "ab", "password": "long enough"}, "Username"),
+        ({"username": "has space", "password": "long enough"}, "Username"),
+        ({"username": "ada", "password": "short"}, "at least 8"),
+        ({"username": "ada", "email": "not-an-email", "password": "long enough"}, "email"),
+    ],
+)
+def test_bad_sign_up_details_are_explained(make_client, details, message):
+    response = make_client(signed_in=False).post("/api/auth/register", json=details)
+    assert response.status_code == 400 and message in response.json()["detail"]
+
+
+def test_names_and_emails_are_unique_ignoring_case(make_client):
+    client = make_client(signed_in=False)
+    client.post("/api/auth/register", json={"username": "ada", "email": "a@x.io", "password": "pass word 1"})
+    assert "username" in client.post("/api/auth/register", json={"username": "ADA", "password": "pass word 1"}).json()["detail"]
+    assert "email" in client.post("/api/auth/register", json={"username": "bob", "email": "A@X.io", "password": "pass word 1"}).json()["detail"]
+
+
+def test_each_account_sees_only_its_own_chats(make_client):
+    ada = make_client()
+    chat = new_chat(ada)
+
+    bob = make_client()  # same database, different browser
+    bob.post("/api/auth/register", json={"username": "bob", "password": "pass word 2"})
+    assert bob.get("/api/chats").json() == []
+    assert bob.get(f"/api/chats/{chat['id']}/messages").status_code == 404
+    assert bob.patch(f"/api/chats/{chat['id']}", json={"title": "mine now"}).status_code == 404
+    assert bob.delete(f"/api/chats/{chat['id']}").status_code == 404
+    assert bob.post(f"/api/chats/{chat['id']}/messages", json={"content": "hi"}).status_code == 404
+    assert [c["id"] for c in ada.get("/api/chats").json()] == [chat["id"]]
+
+
+def test_the_first_account_gets_the_chats_made_before_accounts_existed(tmp_path, make_client):
+    ChatStore(tmp_path / "app.db").create("chat", "fake-model", title="From before")  # no account yet
+
+    first = make_client()
+    assert [c["title"] for c in first.get("/api/chats").json()] == ["From before"]
+    second = make_client(signed_in=False)
+    sign_in(second, "second", "pass word 2")
+    assert second.get("/api/chats").json() == []
+
+
+def test_old_databases_get_the_user_column(tmp_path):
+    db = tmp_path / "old.db"
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "CREATE TABLE chats (id TEXT PRIMARY KEY, title TEXT NOT NULL, mode TEXT NOT NULL, model TEXT NOT NULL, "
+        "created_at REAL NOT NULL, updated_at REAL NOT NULL)"
     )
-    return TestClient(create_app(services))
+    conn.execute("INSERT INTO chats VALUES ('c1', 'Old', 'chat', 'm', 1, 1)")
+    conn.commit()
+    conn.close()
+    store = ChatStore(db)
+    assert store.claim_unowned("u1") == 1
+    assert [c["id"] for c in store.list("u1")] == ["c1"]
 
 
-def as_user(token):
-    return {"Authorization": f"Bearer {token}"}
+def test_repeated_wrong_passwords_lock_the_name_for_a_while(make_client):
+    client = make_client(signed_in=False)
+    client.post("/api/auth/register", json={"username": "ada", "password": "pass word 1"})
+    client.post("/api/auth/logout")
+    for _ in range(LoginThrottle.MAX_FAILURES):
+        assert client.post("/api/auth/login", json={"login": "ada", "password": "wrong one"}).status_code == 401
+    locked = client.post("/api/auth/login", json={"login": "ada", "password": "pass word 1"})
+    assert locked.status_code == 429 and "Try again" in locked.json()["detail"]
 
 
-def test_config_is_public_and_tells_the_app_how_to_sign_in(client):
-    body = client.get("/api/config").json()
-    assert body["auth"] == {
-        "enabled": True,
-        "supabase_url": "https://example.supabase.co",
-        "publishable_key": "sb_publishable_test",
-    }
+def test_sessions_are_stored_hashed_and_reset_signs_out(tmp_path):
+    auth = AuthStore(tmp_path / "a.db")
+    user = auth.create_user("ada", "", "pass word 1")
+    token, _ = auth.create_session(user["id"], remember=False)
+    stored = auth._conn.execute("SELECT token_hash FROM sessions").fetchone()[0]
+    assert token not in stored
+    assert auth.user_for_token(token)["username"] == "ada"
+
+    auth.set_password("ada", "new pass word")
+    assert auth.user_for_token(token) is None
+    assert auth.authenticate("ada", "new pass word") is not None
+    assert auth.authenticate("ada", "pass word 1") is None
 
 
-@pytest.mark.parametrize("headers", [{}, as_user("wrong"), {"Authorization": "token-ana"}])
-def test_api_needs_a_valid_sign_in(client, headers):
-    for method, path in [("get", "/api/chats"), ("get", "/api/usage"), ("get", "/api/news/daily")]:
-        response = getattr(client, method)(path, headers=headers)
-        assert response.status_code == 401, path
-        assert "sign in" in response.json()["detail"].lower()
+def test_a_forged_cookie_is_refused(make_client):
+    client = make_client(signed_in=False)
+    client.cookies.set(SESSION_COOKIE, "made-up")
+    assert client.get("/api/chats").status_code == 401
 
 
-def test_each_user_sees_only_their_own_chats(client):
-    chat = client.post("/api/chats", json={"mode": "chat"}, headers=as_user("token-ana")).json()
-    assert chat["user_id"] == "ana-id"
+def test_reset_password_command(tmp_path, monkeypatch, capsys):
+    from src.langgraphagenticai import reset_password
+    from src.langgraphagenticai.api import settings
 
-    assert [c["id"] for c in client.get("/api/chats", headers=as_user("token-ana")).json()] == [chat["id"]]
-    assert client.get("/api/chats", headers=as_user("token-ben")).json() == []
-
-    # Someone else's chat looks like it doesn't exist.
-    for method, path in [
-        ("get", f"/api/chats/{chat['id']}/messages"),
-        ("patch", f"/api/chats/{chat['id']}"),
-        ("delete", f"/api/chats/{chat['id']}"),
-        ("post", f"/api/chats/{chat['id']}/messages"),
-    ]:
-        kwargs = {"json": {"title": "x"} if method == "patch" else {"content": "hi"}} if method in ("patch", "post") else {}
-        assert getattr(client, method)(path, headers=as_user("token-ben"), **kwargs).status_code == 404, path
-
-    assert client.get(f"/api/chats/{chat['id']}/messages", headers=as_user("token-ana")).status_code == 200
-
-
-def test_usage_is_recorded_per_user(client):
-    chat = client.post("/api/chats", json={"mode": "chat"}, headers=as_user("token-ana")).json()
-    client.post(f"/api/chats/{chat['id']}/messages", json={"content": "Hi"}, headers=as_user("token-ana"))
-    store = client.app.state.services.store
-    store.record_usage("chat", chat["id"], "fake-model", 10, 5, user_id="ana-id")
-
-    ana = client.get("/api/usage", headers=as_user("token-ana")).json()
-    ben = client.get("/api/usage", headers=as_user("token-ben")).json()
-    assert ana["all_time"]["input_tokens"] >= 10
-    assert ben["all_time"]["requests"] == 0
-
-
-def test_login_is_off_without_supabase_settings(monkeypatch):
-    for name in ("SUPABASE_URL", "SUPABASE_PUBLISHABLE_KEY", "SUPABASE_ANON_KEY"):
-        monkeypatch.delenv(name, raising=False)
-    assert settings.auth_enabled() is False
-
-    monkeypatch.setenv("SUPABASE_URL", "https://example.supabase.co")
-    monkeypatch.setenv("SUPABASE_PUBLISHABLE_KEY", "sb_publishable_test")
-    assert settings.auth_enabled() is True
-    monkeypatch.setenv("AUTH_REQUIRED", "false")
-    assert settings.auth_enabled() is False
-
-
-def test_supabase_auth_checks_signature_audience_and_expiry(monkeypatch):
-    import time
-
-    import jwt
-    from cryptography.hazmat.primitives.asymmetric import ec
-
-    from src.langgraphagenticai.api.auth import SupabaseAuth
-
-    key = ec.generate_private_key(ec.SECP256R1())
-    other_key = ec.generate_private_key(ec.SECP256R1())
-    auth = SupabaseAuth("https://example.supabase.co", "sb_publishable_test")
-    public_jwk = jwt.PyJWK.from_json(jwt.algorithms.ECAlgorithm.to_jwk(key.public_key()), algorithm="ES256")
-    monkeypatch.setattr(auth._jwks, "get_signing_key_from_jwt", lambda token: public_jwk)
-
-    def token(signing_key=key, **claims):
-        body = {"sub": "ana-id", "email": "ana@example.com", "aud": "authenticated", "exp": time.time() + 600, **claims}
-        return jwt.encode(body, signing_key, algorithm="ES256")
-
-    assert auth.verify(token()) == User("ana-id", "ana@example.com")
-    for bad in (token(aud="anon"), token(exp=time.time() - 10), token(signing_key=other_key), "not-a-token", ""):
-        with pytest.raises(AuthError):
-            auth.verify(bad)
+    AuthStore(tmp_path / "app.db").create_user("ada", "", "pass word 1")
+    monkeypatch.setattr(settings, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(reset_password.getpass, "getpass", lambda prompt: "brand new pass")
+    assert reset_password.main(["ada"]) == 0
+    assert AuthStore(tmp_path / "app.db").authenticate("ada", "brand new pass") is not None
+    assert reset_password.main(["nobody"]) == 1
+    assert "No account" in capsys.readouterr().out

@@ -1,8 +1,7 @@
-import { BarChart3, ChevronDown, Ellipsis, FileText, Globe, LogOut, MessageCircle, MessagesSquare, Newspaper, PanelLeft, Pencil, Plus, Trash2 } from 'lucide-react'
+import { ChevronDown, Ellipsis, FileText, Globe, LogOut, MessageCircle, MessagesSquare, Newspaper, PanelLeft, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { usePersistentState } from '../hooks/usePersistentState'
-import { useAccount } from '../lib/account'
-import type { Chat, Mode } from '../lib/api'
+import type { Chat, Mode, User } from '../lib/api'
 import { cn } from '../lib/utils'
 import { OrbLogo } from './OrbLogo'
 import { Menu, MenuContent, MenuItem, MenuTrigger } from './ui'
@@ -12,21 +11,21 @@ interface SidebarProps {
   activeChatId: string | null
   activeMode: Mode
   newsActive: boolean
-  usageActive: boolean
   onNewChat: (mode?: Mode) => void
   onOpenChat: (id: string) => void
   onOpenNews: () => void
-  onOpenUsage: () => void
   onRename: (id: string, title: string) => void
   onDelete: (id: string) => void
   onClose: () => void
+  user: User
+  onSignOut: () => void
 }
 
 const MODE_ICON: Record<Mode, typeof MessageCircle> = { chat: MessageCircle, web: Globe, docs: FileText }
 
 export function Sidebar(props: SidebarProps) {
   const { chats, activeChatId, activeMode, newsActive } = props
-  const onChatPage = !newsActive && !props.usageActive
+  const onChatPage = !newsActive
   const [featuresOpen, setFeaturesOpen] = usePersistentState('sidebar-features-open', true)
 
   return (
@@ -69,7 +68,6 @@ export function Sidebar(props: SidebarProps) {
         <NavItem icon={<Globe className="size-4" />} label="Web Search" active={onChatPage && activeMode === 'web'} onClick={() => props.onNewChat('web')} />
         <NavItem icon={<FileText className="size-4" />} label="Chat with Docs" active={onChatPage && activeMode === 'docs'} onClick={() => props.onNewChat('docs')} />
         <NavItem icon={<Newspaper className="size-4" />} label="AI News" active={newsActive} onClick={props.onOpenNews} />
-        <NavItem icon={<BarChart3 className="size-4" />} label="Usage" active={props.usageActive} onClick={props.onOpenUsage} />
       </nav>
 
       <div className="mx-1 mt-4 h-px bg-line" />
@@ -90,33 +88,26 @@ export function Sidebar(props: SidebarProps) {
         ))}
       </div>
 
-      <AccountRow />
+      {/* Account */}
+      <div className="mt-2 flex items-center gap-2.5 border-t border-line px-1 pt-3">
+        <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-accent/15 text-sm font-semibold text-accent uppercase">
+          {props.user.username.slice(0, 1)}
+        </span>
+        <div className="min-w-0 flex-1 leading-tight">
+          <div className="truncate text-sm">{props.user.username}</div>
+          <div className="truncate text-xs text-faint">{props.user.email ?? 'Local account'}</div>
+        </div>
+        <button
+          type="button"
+          onClick={props.onSignOut}
+          className="rounded-md p-1.5 text-muted transition-colors hover:bg-surface hover:text-fg"
+          title="Sign out"
+          aria-label="Sign out"
+        >
+          <LogOut className="size-4" />
+        </button>
+      </div>
     </aside>
-  )
-}
-
-/** Who is signed in, with a sign-out button (only when login is on). */
-function AccountRow() {
-  const account = useAccount()
-  if (!account) return null
-  return (
-    <div className="mt-3 flex items-center gap-2.5 border-t border-line px-1 pt-3">
-      <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-surface-2 text-xs font-medium uppercase">
-        {account.email.slice(0, 1) || '?'}
-      </span>
-      <span className="min-w-0 flex-1 truncate text-sm" title={account.email}>
-        {account.email}
-      </span>
-      <button
-        type="button"
-        onClick={account.signOut}
-        className="rounded-md p-1.5 text-muted transition-colors hover:text-fg"
-        title="Sign out"
-        aria-label="Sign out"
-      >
-        <LogOut className="size-4" />
-      </button>
-    </div>
   )
 }
 

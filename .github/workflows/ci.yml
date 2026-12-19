@@ -1,3 +1,4 @@
+# Runs on every push and pull request: Python lint + tests, then the frontend lint, tests and build.
 name: CI
 
 on:
@@ -13,8 +14,10 @@ jobs:
         with:
           python-version: "3.13"
           cache: pip
-      - run: pip install -r requirements.txt
-      - run: python -m pytest -q  # offline: fake model, fake Tavily, no API keys needed
+          cache-dependency-path: requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - run: python -m ruff check .
+      - run: python -m pytest -q
 
   frontend:
     runs-on: ubuntu-latest
@@ -31,4 +34,4 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm test
-      - run: npm run build  # TypeScript typecheck + production build
+      - run: npm run build

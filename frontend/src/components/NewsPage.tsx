@@ -1,9 +1,9 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { CheckCircle2, History, Loader2, Newspaper, PanelLeftOpen } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { CheckCircle2, History, Loader2, Newspaper, PanelLeftOpen, Search } from 'lucide-react'
+import { useState } from 'react'
 import { usePersistentState } from '../hooks/usePersistentState'
-import { api, ApiError, streamSSE } from '../lib/api'
-import { cn, formatCountdown } from '../lib/utils'
+import { api, streamSSE } from '../lib/api'
+import { cn } from '../lib/utils'
 import { NewsDigest } from './NewsDigest'
 import { OrbLogo } from './OrbLogo'
 import { IconButton } from './ui'
@@ -20,52 +20,34 @@ export function NewsPage({ model, sidebarOpen, onOpenSidebar }: { model: string;
   const [frequency, setFrequency] = usePersistentState<Frequency>('news-frequency', 'daily')
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' })
   const [notice, setNotice] = useState<{ tone: 'ok' | 'info' | 'error'; text: string } | null>(null)
-  const latest = useQuery({ queryKey: ['news', frequency], queryFn: () => api.news(frequency) })
-  // "Past summaries": null shows the latest summary, otherwise a dated copy from AINews/history.
-  const [selected, setSelected] = useState<string | null>(null)
-  const history = useQuery({ queryKey: ['news-history', frequency], queryFn: () => api.newsHistory(frequency) })
-  const past = useQuery({
-    queryKey: ['news-history', frequency, selected],
-    queryFn: () => api.newsHistoryEntry(frequency, selected!),
-    enabled: selected !== null,
-  })
-  const saved = selected === null ? latest : past
-  useEffect(() => setSelected(null), [frequency])
-  // When the server says "try again later", keep the button disabled until then (per frequency).
-  const [waitUntil, setWaitUntil] = useState<Partial<Record<Frequency, number>>>({})
-  const [now, setNow] = useState(() => Date.now())
-  const waitSeconds = Math.max(0, Math.ceil(((waitUntil[frequency] ?? 0) - now) / 1000))
-  useEffect(() => {
-    if (waitSeconds <= 0) return
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(timer)
-  }, [waitSeconds])
+  // Blank topic = the server's default AI news search.
+  const [topic, setTopic] = usePersistentState('news-topic', '')
+  // null = the latest saved summary; otherwise a past date picked from the history list.
+  const [entry, setEntry] = useState<string | null>(null)
+  const config = useQuery({ queryKey: ['config'], queryFn: api.config })
+  const saved = useQuery({ queryKey: ['news', frequency, entry], queryFn: () => api.news(frequency, entry) })
+  const entries = saved.data?.entries ?? []
 
   const fetchNews = async () => {
     setNotice(null)
     setPhase({ kind: 'fetching', draft: '' })
     let draft = ''
     try {
-      // The summary is saved as soon as it is written.
-      await streamSSE('/api/news/runs', { frequency, model }, (event, data) => {
+      // The summary is saved as soon as it is written (no review step).
+      await streamSSE('/api/news/runs', { frequency, review: false, model, topic: topic.trim() || null }, (event, data) => {
         if (event === 'token') {
           draft += data.text
           setPhase({ kind: 'fetching', draft })
         }
-        if (event === 'saved') setNotice({ tone: 'ok', text: `Saved to AINews/${frequency}_summary.md` })
+        if (event === 'saved') setNotice({ tone: 'ok', text: `Saved to AINews/${frequency}/${data.entry}.md` })
         if (event === 'error') setNotice({ tone: 'error', text: data.message })
       })
     } catch (error) {
-      if (error instanceof ApiError && error.retryAfter) {
-        setNow(Date.now())
-        setWaitUntil((prev) => ({ ...prev, [frequency]: Date.now() + error.retryAfter! * 1000 }))
-      }
       setNotice({ tone: 'error', text: error instanceof Error ? error.message : String(error) })
     }
     setPhase({ kind: 'idle' })
-    setSelected(null)
+    setEntry(null) // show the summary that was just saved
     void queryClient.invalidateQueries({ queryKey: ['news', frequency] })
-    void queryClient.invalidateQueries({ queryKey: ['news-history', frequency] })
   }
 
   const busy = phase.kind === 'fetching'
@@ -85,7 +67,7 @@ export function NewsPage({ model, sidebarOpen, onOpenSidebar }: { model: string;
 
       <div className="flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-4xl px-4 pt-2 pb-12">
-          <p className="text-muted">Fetch the latest AI news; the summary is saved to your AINews folder.</p>
+          <p className="text-muted">Fetch the latest AI news; each summary is saved by date in your AINews folder.</p>
 
           {/* Controls */}
           <div className="mt-5 flex flex-wrap items-center gap-3">
@@ -95,7 +77,10 @@ export function NewsPage({ model, sidebarOpen, onOpenSidebar }: { model: string;
                   key={f}
                   type="button"
                   disabled={busy}
-                  onClick={() => setFrequency(f)}
+                  onClick={() => {
+                    setFrequency(f)
+                    setEntry(null)
+                  }}
                   className={cn(
                     'rounded-full px-4 py-1.5 text-sm capitalize transition-colors disabled:opacity-60',
                     f === frequency ? 'bg-app font-medium shadow-sm dark:bg-surface-2' : 'text-muted hover:text-fg',
@@ -108,14 +93,32 @@ export function NewsPage({ model, sidebarOpen, onOpenSidebar }: { model: string;
             <button
               type="button"
               onClick={fetchNews}
-              disabled={busy || waitSeconds > 0}
-              title={waitSeconds > 0 ? `Available again in ${waitSeconds}s` : undefined}
+              disabled={busy}
               className="ml-auto inline-flex items-center gap-2 rounded-full bg-accent px-5 py-2 text-sm font-medium text-white shadow-lg shadow-accent/25 transition-opacity hover:opacity-85 disabled:opacity-40"
             >
               <OrbLogo size={18} spinning={phase.kind === 'fetching'} className="ring-2 ring-white/70" />
-              {waitSeconds > 0 ? `Try again in ${formatCountdown(waitSeconds)}` : 'Fetch latest news'}
+              Fetch latest news
             </button>
           </div>
+
+          <label className="mt-3 flex items-center gap-2 rounded-full border border-line bg-surface/40 px-4 py-2 text-sm focus-within:border-accent">
+            <Search className="size-4 shrink-0 text-muted" />
+            <span className="shrink-0 text-muted">Topic</span>
+            <input
+              value={topic}
+              onChange={(event) => setTopic(event.target.value)}
+              onKeyDown={(event) => event.key === 'Enter' && !busy && void fetchNews()}
+              disabled={busy}
+              maxLength={200}
+              placeholder={config.data?.news_default_topic ?? 'AI technology news'}
+              className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-faint disabled:opacity-60"
+            />
+            {topic && !busy && (
+              <button type="button" onClick={() => setTopic('')} className="shrink-0 text-xs text-muted hover:text-fg">
+                Reset
+              </button>
+            )}
+          </label>
 
           {notice && (
             <div
@@ -149,24 +152,23 @@ export function NewsPage({ model, sidebarOpen, onOpenSidebar }: { model: string;
                 <Loader2 className="size-5 animate-spin text-muted" />
               ) : saved.data?.markdown ? (
                 <div className="rounded-2xl border border-line p-6">
-                  <div className="mb-4 flex flex-wrap items-center justify-between gap-2 text-xs text-faint">
+                  <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-faint">
                     <span>
-                      {selected === null ? 'Last saved' : 'Saved'} {new Date((saved.data.updated_at ?? 0) * 1000).toLocaleString()} ·{' '}
-                      {selected === null ? `AINews/${frequency}_summary.md` : `AINews/history/${frequency}/${selected}.md`}
+                      Saved {new Date((saved.data.updated_at ?? 0) * 1000).toLocaleString()} · AINews/{frequency}/{saved.data.entry}.md
                     </span>
-                    {(history.data?.length ?? 0) > 1 && (
-                      <label className="inline-flex items-center gap-2">
+                    {entries.length > 1 && (
+                      <label className="ml-auto inline-flex items-center gap-1.5">
                         <History className="size-3.5" />
-                        <span className="sr-only">Past summaries</span>
+                        <span className="sr-only">Show the summary from</span>
                         <select
-                          value={selected ?? ''}
-                          onChange={(event) => setSelected(event.target.value || null)}
-                          className="rounded-full border border-line bg-app px-3 py-1 text-xs text-fg outline-none focus:border-accent"
+                          value={saved.data.entry ?? ''}
+                          onChange={(event) => setEntry(event.target.value === entries[0] ? null : event.target.value)}
+                          className="rounded-lg border border-line bg-app px-2 py-1 text-xs text-fg outline-none dark:bg-surface"
                         >
-                          <option value="">Latest summary</option>
-                          {history.data!.slice(1).map((entry) => (
-                            <option key={entry.id} value={entry.id}>
-                              {new Date(entry.updated_at * 1000).toLocaleString()}
+                          {entries.map((date, index) => (
+                            <option key={date} value={date}>
+                              {date}
+                              {index === 0 ? ' (latest)' : ''}
                             </option>
                           ))}
                         </select>

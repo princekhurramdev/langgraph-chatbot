@@ -1,13 +1,12 @@
+from datetime import date
+
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
+from langgraph.types import Command
 
-from src.langgraphagenticai.api import news_store
 from src.langgraphagenticai.graph.graph_builder import GraphBuilder
-from src.langgraphagenticai.nodes import ai_news_node
-from src.langgraphagenticai.nodes.ai_news_node import NO_NEWS_SUMMARY, is_public_url
-
-# The real lookup, kept before the autouse fixture in conftest replaces it.
-real_find_article_image = ai_news_node.find_article_image
+from src.langgraphagenticai.nodes.ai_news_node import NO_NEWS_SUMMARY
+from tests.conftest import pending_interrupt
 
 
 class FakeTavily:
@@ -23,29 +22,57 @@ class FakeTavily:
 ARTICLES = [{"content": "New model released", "url": "https://example.com/a", "published_date": "2026-12-04"}]
 
 
-def build(model, tavily, tmp_path):
-    return GraphBuilder(model, tavily_client=tavily, news_output_dir=tmp_path).setup_graph("AI News")
+def build(model, tavily, tmp_path, review_news=True):
+    return GraphBuilder(
+        model, tavily_client=tavily, review_news=review_news, news_output_dir=tmp_path
+    ).setup_graph("AI News")
 
 
-def news_input(frequency):
-    return {"messages": [HumanMessage(frequency)], "frequency": frequency}
+def news_input(frequency, topic=""):
+    return {"messages": [HumanMessage(frequency)], "frequency": frequency, "topic": topic}
 
 
-def test_summary_is_saved_and_folder_created(make_model, config, tmp_path):
+def saved_file(news_dir, frequency):
+    """Where today's summary for a frequency is saved."""
+    return news_dir / frequency / f"{date.today().isoformat()}.md"
+
+
+def test_review_then_save_writes_edited_summary(make_model, config, tmp_path):
     tavily = FakeTavily(ARTICLES)
-    out_dir = tmp_path / "AINews"
-    graph = build(make_model(AIMessage("### 2026-12-04\n- summary ✓")), tavily, out_dir)
-    result = graph.invoke(news_input("weekly"), config)
+    graph = build(make_model(AIMessage("### 2026-12-04\n- draft")), tavily, tmp_path)
+
+    graph.invoke(news_input("weekly"), config)
+    payload = pending_interrupt(graph, config)
+    assert payload == {"type": "news_review", "frequency": "weekly", "summary": "### 2026-12-04\n- draft"}
     assert tavily.calls[0]["time_range"] == "w" and tavily.calls[0]["days"] == 7
+    assert not saved_file(tmp_path, "weekly").exists()  # nothing saved before review
+
+    result = graph.invoke(Command(resume={"action": "save", "summary": "edited ✓ summary"}), config)
+    saved = saved_file(tmp_path, "weekly").read_text(encoding="utf-8")
+    assert saved == "# Weekly AI News Summary\n\nedited ✓ summary\n"
+    assert result["status"] == "saved" and result["entry"] == date.today().isoformat()
+
+
+def test_discard_writes_nothing(make_model, config, tmp_path):
+    graph = build(make_model(AIMessage("draft")), FakeTavily(ARTICLES), tmp_path)
+    graph.invoke(news_input("daily"), config)
+    result = graph.invoke(Command(resume={"action": "discard"}), config)
+    assert result["status"] == "discarded"
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_without_review_saves_directly_and_creates_folder(make_model, config, tmp_path):
+    out_dir = tmp_path / "AINews"
+    graph = build(make_model(AIMessage("summary")), FakeTavily(ARTICLES), out_dir, review_news=False)
+    result = graph.invoke(news_input("monthly"), config)
     assert result["status"] == "saved"
-    saved = (out_dir / "weekly_summary.md").read_text(encoding="utf-8")
-    assert saved == "# Weekly AI News Summary\n\n### 2026-12-04\n- summary ✓\n"
+    assert saved_file(out_dir, "monthly").exists()
 
 
 def test_empty_results_skip_the_llm(make_model, config, tmp_path):
     graph = build(make_model(), FakeTavily([]), tmp_path)  # model would raise if called
-    result = graph.invoke(news_input("daily"), config)
-    assert result["summary"] == NO_NEWS_SUMMARY
+    graph.invoke(news_input("daily"), config)
+    assert pending_interrupt(graph, config)["summary"] == NO_NEWS_SUMMARY
 
 
 def test_unknown_frequency_raises(make_model, config, tmp_path):
@@ -57,7 +84,7 @@ def test_unknown_frequency_raises(make_model, config, tmp_path):
 def test_each_run_uses_its_own_frequency(make_model, tmp_path):
     """Regression: the old code read messages[0], so a second fetch reused the first frequency."""
     tavily = FakeTavily(ARTICLES)
-    graph = build(make_model(AIMessage("a"), AIMessage("b")), tavily, tmp_path)
+    graph = build(make_model(AIMessage("a"), AIMessage("b")), tavily, tmp_path, review_news=False)
     graph.invoke(news_input("daily"), {"configurable": {"thread_id": "t1"}})
     graph.invoke(news_input("weekly"), {"configurable": {"thread_id": "t2"}})
     assert [c["time_range"] for c in tavily.calls] == ["d", "w"]
@@ -78,79 +105,45 @@ def test_article_pictures_are_passed_to_the_summary(monkeypatch, make_model, con
         "src.langgraphagenticai.nodes.ai_news_node.find_article_image", lambda url: "https://cdn.example.com/pic.jpg"
     )
     model = make_model(AIMessage("summary"))
-    graph = build(model, FakeTavily(ARTICLES), tmp_path)
+    graph = build(model, FakeTavily(ARTICLES), tmp_path, review_news=False)
     graph.invoke(news_input("daily"), config)
     state = graph.get_state(config).values
     assert state["news_data"][0]["image"] == "https://cdn.example.com/pic.jpg"
 
 
-@pytest.mark.parametrize(
-    "url",
-    [
-        "http://127.0.0.1/admin",
-        "http://localhost:8000/api/chats",
-        "http://10.0.0.5/",
-        "http://192.168.1.1/",
-        "http://169.254.169.254/latest/meta-data/",  # cloud metadata service
-        "http://[::1]/",
-        "http://[::ffff:127.0.0.1]/",
-        "http://0.0.0.0/",
-        "ftp://example.com/file",
-        "file:///etc/passwd",
-        "not a url",
-    ],
-)
-def test_private_and_non_http_urls_are_blocked(url):
-    assert is_public_url(url) is False
-    assert real_find_article_image(url) == ""
+def test_custom_topic_is_searched_and_noted_in_the_file(make_model, config, tmp_path):
+    tavily = FakeTavily(ARTICLES)
+    graph = build(make_model(AIMessage("summary")), tavily, tmp_path, review_news=False)
+    graph.invoke(news_input("daily", topic="  AI in   healthcare "), config)
+    assert tavily.calls[0]["query"] == "AI in healthcare"
+    assert "_Topic: AI in healthcare_" in saved_file(tmp_path, "daily").read_text(encoding="utf-8")
 
 
-def test_public_address_is_allowed():
-    assert is_public_url("https://8.8.8.8/news") is True
+def test_blank_topic_uses_the_default(make_model, config, tmp_path):
+    from src.langgraphagenticai.nodes.ai_news_node import DEFAULT_NEWS_TOPIC
+
+    tavily = FakeTavily(ARTICLES)
+    graph = build(make_model(AIMessage("summary")), tavily, tmp_path, review_news=False)
+    graph.invoke(news_input("daily"), config)
+    assert tavily.calls[0]["query"] == DEFAULT_NEWS_TOPIC
+    assert "_Topic:" not in saved_file(tmp_path, "daily").read_text(encoding="utf-8")
 
 
-def test_redirect_to_private_address_is_blocked(monkeypatch):
-    """A public page that redirects to localhost must not be followed."""
-    import httpx
+def test_archive_lists_entries_and_migrates_legacy_files(tmp_path):
 
-    def handler(request):
-        if request.url.host == "8.8.8.8":
-            return httpx.Response(302, headers={"location": "http://127.0.0.1/secret"})
-        raise AssertionError("the private address was requested")
+    from src.langgraphagenticai.news_archive import entry_path, list_entries, migrate_legacy_files
 
-    transport = httpx.MockTransport(handler)
-    real_client = httpx.Client
-    monkeypatch.setattr(ai_news_node.httpx, "Client", lambda **kw: real_client(transport=transport, **kw))
-    assert real_find_article_image("https://8.8.8.8/article") == ""
+    for entry in ("2026-12-01", "2026-12-03"):
+        path = entry_path(tmp_path, "daily", entry)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x", encoding="utf-8")
+    legacy = tmp_path / "weekly_summary.md"
+    legacy.write_text("old weekly", encoding="utf-8")
 
-
-def test_each_run_keeps_a_dated_copy_and_old_copies_are_pruned(make_model, config, tmp_path, monkeypatch):
-    monkeypatch.setattr(news_store, "HISTORY_KEEP", 2)
-    graph = build(make_model(AIMessage("one"), AIMessage("two"), AIMessage("three")), FakeTavily(ARTICLES), tmp_path)
-    folder = tmp_path / "history" / "daily"
-    for i in range(3):
-        graph.invoke(news_input("daily"), {"configurable": {"thread_id": f"run-{i}"}})
-        # make the next copy's name unique without waiting a second
-        for path in folder.glob("*.md"):
-            if not path.stem.startswith("2000"):
-                path.rename(folder / f"2000-01-0{i + 1}_000000.md")
-    copies = sorted(p.name for p in folder.glob("*.md"))
-    assert copies == ["2000-01-02_000000.md", "2000-01-03_000000.md"]
-    assert (tmp_path / "daily_summary.md").read_text(encoding="utf-8").endswith("three\n")
-
-
-def test_fetch_news_job_runs_the_workflow(make_model, tmp_path):
-    from src.langgraphagenticai.api.services import AppServices
-    from src.langgraphagenticai.api.store import ChatStore
-    from src.langgraphagenticai.jobs import fetch_news
-
-    model = make_model(AIMessage("scheduled summary"))
-    services = AppServices(
-        store=ChatStore(tmp_path / "app.db"), models=["fake-model"], llm_factory=lambda name: model,
-        embeddings_factory=lambda: None, index_dir=tmp_path / "indexes", news_dir=tmp_path / "news",
-        openai_key=lambda: "k", tavily_key=lambda: "k", tavily_client=FakeTavily(ARTICLES),
-    )
-    path = fetch_news.run("weekly", services=services)
-    assert path.endswith("weekly_summary.md")
-    assert "scheduled summary" in (tmp_path / "news" / "weekly_summary.md").read_text(encoding="utf-8")
-    assert services.start_news_run("weekly")  # the job released its lock
+    assert list_entries(tmp_path, "daily") == ["2026-12-03", "2026-12-01"]
+    moved = migrate_legacy_files(tmp_path, ("daily", "weekly"))
+    assert not legacy.exists() and len(moved) == 1
+    assert list_entries(tmp_path, "weekly") == [moved[0].stem]
+    assert moved[0].read_text(encoding="utf-8") == "old weekly"
+    with pytest.raises(ValueError):
+        entry_path(tmp_path, "daily", "../secret")

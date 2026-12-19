@@ -1,128 +1,167 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, streamSSE, type Chat, type Item, type ToolApproval } from '../lib/api'
+import { api, streamSSE, type Chat, type Item, type ToolApproval, type Usage } from '../lib/api'
 
 interface StreamOptions {
   model: string
   askBeforeSearch: boolean
 }
 
+/** A reply being streamed for one chat. It keeps going when you switch to another chat. */
+interface Run {
+  controller: AbortController
+  items: Item[]
+  pending: ToolApproval | null
+}
+
+type StreamEvent = { event: string; data: any }
+
+export const finishStreaming = (items: Item[]) =>
+  items.map((item) => (item.role === 'assistant' && item.streaming ? { ...item, streaming: false } : item))
+
+const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+/** Apply one SSE event to a transcript. */
+export function applyEvent(items: Item[], { event, data }: StreamEvent): Item[] {
+  switch (event) {
+    case 'token': {
+      const last = items[items.length - 1]
+      if (last?.role === 'assistant' && last.streaming) {
+        return [...items.slice(0, -1), { ...last, content: last.content + data.text }]
+      }
+      return [...items, { role: 'assistant', content: data.text, streaming: true }]
+    }
+    case 'tool_call':
+    case 'tool_result':
+      return [...finishStreaming(items), data as Item]
+    case 'error':
+      return [...items, { role: 'error', content: data.message }]
+    default:
+      return items
+  }
+}
+
 /**
- * State for one chat: its transcript, a pending approval, uploaded documents,
- * and the live SSE stream (send / resume / stop).
+ * State for the chat on screen: its transcript, a pending approval, uploaded documents and token usage.
+ * Replies stream in the background per chat, so switching chats doesn't stop them; coming back to a
+ * chat that is still answering shows the reply so far and keeps it updating.
  */
 export function useChat(chatId: string | null, onChatsChanged: () => void) {
   const [items, setItems] = useState<Item[]>([])
   const [pending, setPending] = useState<ToolApproval | null>(null)
   const [documents, setDocuments] = useState<string[]>([])
   const [meta, setMeta] = useState<Chat | null>(null)
+  const [usage, setUsage] = useState<Usage | null>(null)
   const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState(false)
-  const abortRef = useRef<AbortController | null>(null)
+
+  const runsRef = useRef(new Map<string, Run>())
+  const currentRef = useRef<string | null>(null) // the chat on screen
+  const itemsRef = useRef<Item[]>([]) // mirror of `items`, readable inside callbacks
   const skipLoadRef = useRef<string | null>(null)
 
-  // Load history when switching chats (skipped for a chat we just created locally).
+  const show = useCallback((next: Item[]) => {
+    itemsRef.current = next
+    setItems(next)
+  }, [])
+
+  /** Change a chat's transcript: its live run (if any) and the screen (if it is the chat on screen). */
+  const update = useCallback(
+    (id: string, change: (items: Item[]) => Item[]) => {
+      const run = runsRef.current.get(id)
+      if (run) run.items = change(run.items)
+      if (currentRef.current === id) show(run ? run.items : change(itemsRef.current))
+    },
+    [show],
+  )
+
+  // Show the chat when switching to it: its live run if it is still answering, otherwise its saved history.
   useEffect(() => {
+    currentRef.current = chatId
     if (chatId && skipLoadRef.current === chatId) {
-      skipLoadRef.current = null // keep the stream that is already running for this new chat
+      skipLoadRef.current = null // a chat just created on this page: keep what is already on screen
       return
     }
-    abortRef.current?.abort()
-    setPending(null)
+    const run = chatId ? runsRef.current.get(chatId) : undefined
+    setPending(run?.pending ?? null)
+    setBusy(!!run)
+    setUsage(null)
+    show(run ? run.items : [])
     if (!chatId) {
-      setItems([])
       setDocuments([])
       return
     }
     let cancelled = false
-    setLoading(true)
-    setItems([])
+    setLoading(!run)
     api
       .history(chatId)
       .then((history) => {
         if (cancelled) return
         setMeta(history.chat)
-        setItems(history.items)
-        setPending(history.pending)
         setDocuments(history.documents)
+        setUsage(history.usage)
+        if (!runsRef.current.has(chatId)) {
+          show(history.items)
+          setPending(history.pending)
+        }
       })
-      .catch((error: Error) => !cancelled && setItems([{ role: 'error', content: error.message }]))
+      .catch((error: unknown) => !cancelled && show([{ role: 'error', content: errorText(error) }]))
       .finally(() => !cancelled && setLoading(false))
     return () => {
       cancelled = true
     }
-  }, [chatId])
-
-  const finishStreaming = () =>
-    setItems((prev) => prev.map((item) => (item.role === 'assistant' && item.streaming ? { ...item, streaming: false } : item)))
-
-  const handleEvent = useCallback(
-    (event: string, data: any) => {
-      switch (event) {
-        case 'token':
-          setItems((prev) => {
-            const last = prev[prev.length - 1]
-            if (last?.role === 'assistant' && last.streaming) {
-              return [...prev.slice(0, -1), { ...last, content: last.content + data.text }]
-            }
-            return [...prev, { role: 'assistant', content: data.text, streaming: true }]
-          })
-          break
-        case 'tool_call':
-        case 'tool_result':
-          finishStreaming()
-          setItems((prev) => [...prev, data as Item])
-          break
-        case 'interrupt':
-          if (data?.type === 'tool_approval') setPending(data)
-          break
-        case 'title':
-          onChatsChanged()
-          break
-        case 'error':
-          setItems((prev) => [...prev, { role: 'error', content: data.message }])
-          break
-      }
-    },
-    [onChatsChanged],
-  )
+  }, [chatId, show])
 
   const run = useCallback(
-    async (url: string, body: unknown) => {
+    async (id: string, url: string, body: unknown) => {
       const controller = new AbortController()
-      abortRef.current = controller
-      setBusy(true)
+      const live: Run = { controller, items: currentRef.current === id ? itemsRef.current : [], pending: null }
+      runsRef.current.set(id, live)
+      if (currentRef.current === id) setBusy(true)
+
+      const onEvent = (event: string, data: any) => {
+        if (event === 'interrupt' && data?.type === 'tool_approval') {
+          live.pending = data
+          if (currentRef.current === id) setPending(data)
+        } else if (event === 'usage') {
+          if (currentRef.current === id) setUsage(data)
+        } else if (event === 'title') {
+          onChatsChanged()
+        } else {
+          update(id, (items) => applyEvent(items, { event, data }))
+        }
+      }
+
       try {
-        await streamSSE(url, body, handleEvent, controller.signal)
+        await streamSSE(url, body, onEvent, controller.signal)
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
         const stopped = error instanceof DOMException && error.name === 'AbortError'
-        setItems((prev) => [...prev, stopped ? { role: 'event', content: 'Stopped' } : { role: 'error', content: message }])
+        update(id, (items) => [...items, stopped ? { role: 'event', content: 'Stopped' } : { role: 'error', content: errorText(error) }])
       } finally {
-        finishStreaming()
-        setBusy(false)
-        abortRef.current = null
+        update(id, finishStreaming)
+        runsRef.current.delete(id)
+        if (currentRef.current === id) setBusy(false)
         onChatsChanged()
       }
     },
-    [handleEvent, onChatsChanged],
+    [update, onChatsChanged],
   )
 
   const send = useCallback(
     (id: string, content: string, options: StreamOptions) => {
-      setItems((prev) => [...prev, { role: 'user', content }])
-      return run(`/api/chats/${id}/messages`, { content, model: options.model, ask_before_search: options.askBeforeSearch })
+      update(id, (items) => [...items, { role: 'user', content }])
+      return run(id, `/api/chats/${id}/messages`, { content, model: options.model, ask_before_search: options.askBeforeSearch })
     },
-    [run],
+    [run, update],
   )
 
   const resume = useCallback(
     (approved: boolean, options: StreamOptions) => {
       if (!chatId) return
       setPending(null)
-      setItems((prev) => [...prev, { role: 'event', content: approved ? 'Web search approved' : 'Web search declined' }])
-      return run(`/api/chats/${chatId}/resume`, { approved, model: options.model, ask_before_search: options.askBeforeSearch })
+      update(chatId, (items) => [...items, { role: 'event', content: approved ? 'Web search approved' : 'Web search declined' }])
+      return run(chatId, `/api/chats/${chatId}/resume`, { approved, model: options.model, ask_before_search: options.askBeforeSearch })
     },
-    [chatId, run],
+    [chatId, run, update],
   )
 
   return {
@@ -132,15 +171,21 @@ export function useChat(chatId: string | null, onChatsChanged: () => void) {
     pending,
     documents,
     setDocuments,
+    usage,
     loading,
     busy,
     send,
     resume,
-    stop: () => abortRef.current?.abort(),
-    pushItem: (item: Item) => setItems((prev) => [...prev, item]),
+    /** True while the given chat is still answering (possibly in the background). */
+    isRunning: (id: string) => runsRef.current.has(id),
+    stop: () => {
+      if (currentRef.current) runsRef.current.get(currentRef.current)?.controller.abort()
+    },
+    pushItem: (item: Item) => show([...itemsRef.current, item]),
     /** Call before navigating to a chat created on this page, so its optimistic state isn't wiped by a reload. */
     adoptNewChat: (id: string) => {
       skipLoadRef.current = id
+      currentRef.current = id
     },
   }
 }

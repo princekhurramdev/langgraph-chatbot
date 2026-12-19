@@ -1,15 +1,18 @@
+from langchain_core.runnables import RunnableConfig
+
+from src.langgraphagenticai.nodes.model_input import build_model_input, chat_system_prompt
 from src.langgraphagenticai.state.state import State
 
 
 class BasicChatbotNode:
-    """
-    Basic Chatbot login implementation
-    """
-    def __init__(self,model):
-        self.llm = model
+    """Plain chat: system prompt + custom instructions + the recent part of the conversation."""
 
-    def process(self, state: State)->dict:
-        """
-        Processes the input state and generates a chatbot response.
-        """
-        return {"messages": self.llm.invoke(state['messages'])}
+    def __init__(self, model, system_prompt=chat_system_prompt, max_history_tokens=None):
+        self.llm = model
+        self.system_prompt = system_prompt
+        self.max_history_tokens = max_history_tokens
+
+    def process(self, state: State, config: RunnableConfig) -> dict:
+        """Generate the next reply."""
+        messages = build_model_input(state["messages"], self.system_prompt, config, self.max_history_tokens)
+        return {"messages": [self.llm.invoke(messages)]}

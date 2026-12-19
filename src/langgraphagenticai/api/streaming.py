@@ -69,6 +69,42 @@ def history_from_messages(messages) -> list[dict]:
     return items
 
 
+def _price_for(model_name, prices):
+    """(input, output) USD per 1M tokens for a model; OpenAI may report a dated name like gpt-x-2026-01-01."""
+    for name in sorted(prices, key=len, reverse=True):
+        if model_name == name or model_name.startswith(f"{name}-"):
+            return prices[name]
+    return None
+
+
+def chat_usage(messages, prices=None) -> dict:
+    """
+    Tokens used by a chat's replies, and their estimated cost in USD when every reply's model
+    has a price in app_config.ini (otherwise cost is None). Auto-titles are not included.
+    """
+    prices = prices or {}
+    input_tokens = output_tokens = 0
+    cost, priced = 0.0, True
+    for message in messages:
+        usage = getattr(message, "usage_metadata", None) if isinstance(message, AIMessage) else None
+        if not usage:
+            continue
+        tokens_in, tokens_out = usage.get("input_tokens", 0), usage.get("output_tokens", 0)
+        input_tokens += tokens_in
+        output_tokens += tokens_out
+        price = _price_for((message.response_metadata or {}).get("model_name", ""), prices)
+        if price is None:
+            priced = False
+        else:
+            cost += (tokens_in * price[0] + tokens_out * price[1]) / 1_000_000
+    return {
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "total_tokens": input_tokens + output_tokens,
+        "cost": round(cost, 6) if priced and prices and input_tokens + output_tokens else None,
+    }
+
+
 def read_thread(checkpointer, thread_id):
     """Return (messages, pending_interrupt_value) straight from the checkpointer."""
     saved = checkpointer.get_tuple({"configurable": {"thread_id": thread_id}})
@@ -92,31 +128,45 @@ def pending_interrupt(graph, config):
     return None
 
 
-def run_events(graph, graph_input, config, nodes=None):
+def run_events(graph, graph_input, config, nodes=None, save_partial=False):
     """
     Stream a graph run as (event, data) pairs:
     token, tool_call, tool_result, and finally interrupt if the graph paused.
-    """
-    for mode, chunk in graph.stream(graph_input, config=config, stream_mode=["messages", "updates"]):
-        if mode == "messages":
-            message, metadata = chunk
-            if nodes and metadata.get("langgraph_node") not in nodes:
-                continue
-            if isinstance(message, AIMessageChunk):
-                piece = message_text(message)
-                if piece:
-                    yield "token", {"text": piece}
-            continue
 
-        for node, update in chunk.items():
-            if not isinstance(update, dict):
+    With save_partial, a run stopped in the middle of a reply (the generator is closed, e.g. the
+    user clicked Stop) saves the text written so far to the chat, so it is still there on reload.
+    """
+    stream = graph.stream(graph_input, config=config, stream_mode=["messages", "updates"])
+    partial = []  # tokens of the reply being written right now; not saved until its node finishes
+    try:
+        for mode, chunk in stream:
+            if mode == "messages":
+                message, metadata = chunk
+                if nodes and metadata.get("langgraph_node") not in nodes:
+                    continue
+                if isinstance(message, AIMessageChunk):
+                    piece = message_text(message)
+                    if piece:
+                        partial.append(piece)
+                        yield "token", {"text": piece}
                 continue
-            for message in update.get("messages", []) or []:
-                if node == "chatbot" and isinstance(message, AIMessage):
-                    for item in tool_call_items(message):
-                        yield "tool_call", item
-                elif node == "tools" and isinstance(message, ToolMessage):
-                    yield "tool_result", {"role": "tool", **tool_payload(message)}
+
+            partial = []  # a node finished, so its reply is saved in the checkpoint
+            for node, update in chunk.items():
+                if not isinstance(update, dict):
+                    continue
+                for message in update.get("messages", []) or []:
+                    if node == "chatbot" and isinstance(message, AIMessage):
+                        for item in tool_call_items(message):
+                            yield "tool_call", item
+                    elif node == "tools" and isinstance(message, ToolMessage):
+                        yield "tool_result", {"role": "tool", **tool_payload(message)}
+    except GeneratorExit:
+        stream.close()
+        text = "".join(partial)
+        if save_partial and text.strip():
+            graph.update_state(config, {"messages": [AIMessage(content=text)]}, as_node="chatbot")
+        raise
 
     pending = pending_interrupt(graph, config)
     if pending is not None:

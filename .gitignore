@@ -1,7 +1,31 @@
+# Secrets: API keys live only in .env (copy .env.example)
 .env
+.env.*
+!.env.example
+
+# Your data: chats, accounts, password hashes, login sessions, document indexes
+data/
+backups/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Python
 .venv/
 __pycache__/
 *.pyc
-.vscode/
 .pytest_cache/
-data/
+.ruff_cache/
+
+# Frontend leftovers (node_modules and dist are ignored in frontend/.gitignore)
+frontend/.snapshot/
+
+# Editors, tools and OS files
+.vscode/
+.idea/
+.claude/
+*.log
+.DS_Store
+Thumbs.db
+desktop.ini

@@ -1,11 +1,13 @@
 import { Check, Copy, FileText } from 'lucide-react'
 import { isValidElement, useState, type ReactNode } from 'react'
-import ReactMarkdown, { type Components } from 'react-markdown'
-import rehypeHighlight from 'rehype-highlight'
+import ReactMarkdown, { type Components, type Options } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { rehypeHighlightCode } from '../lib/highlight'
 import { cn } from '../lib/utils'
 
 const CITE_HREF = '#cite'
+// A code block in a language that isn't loaded is simply shown without colors.
+const REHYPE_PLUGINS: NonNullable<Options['rehypePlugins']> = [rehypeHighlightCode]
 // Citations from Chat with Docs, e.g. [report.pdf p.3] or [notes.txt]
 const CITATION = /\[([^\]\n]+?\.(?:pdf|txt|md)(?: p\.\d+)?)\](?!\()/gi
 
@@ -85,7 +87,7 @@ export function Markdown({ content, streaming, className }: { content: string; s
   const withCitations = content.replace(CITATION, (_, cite: string) => `[${cite}](${CITE_HREF})`)
   return (
     <div className={cn('markdown', streaming && 'streaming', className)}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeHighlight]} components={components}>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={REHYPE_PLUGINS} components={components}>
         {withCitations}
       </ReactMarkdown>
     </div>

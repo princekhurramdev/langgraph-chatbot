@@ -1,4 +1,5 @@
 import json
+from datetime import date
 
 import pytest
 from fastapi.testclient import TestClient
@@ -12,6 +13,14 @@ from src.langgraphagenticai.api.store import ChatStore
 from tests.conftest import FakeChatModel, tool_call_message
 from tests.test_ai_news import ARTICLES, FakeTavily
 
+TODAY = date.today().isoformat()
+
+
+def news_threads(client):
+    store = client.app.state.services.store
+    rows = store._conn.execute("SELECT DISTINCT thread_id FROM checkpoints WHERE thread_id LIKE 'news-%'").fetchall()
+    return [row[0] for row in rows]
+
 
 def parse_sse(text):
     events = []
@@ -23,8 +32,9 @@ def parse_sse(text):
 
 @pytest.fixture
 def make_client(tmp_path):
-    def _make(*responses, auto_title=False, db_name="app.db", searches=None):
+    def _make(*responses, auto_title=False, db_name="app.db", searches=None, titles=(), signed_in=True):
         model = FakeChatModel(messages=iter(responses))
+        title_model = FakeChatModel(messages=iter(titles))
         searches = searches if searches is not None else []
 
         @tool("tavily_search")
@@ -36,7 +46,8 @@ def make_client(tmp_path):
         services = AppServices(
             store=ChatStore(tmp_path / db_name),
             models=["fake-model"],
-            llm_factory=lambda name: model,
+            llm_factory=lambda name: title_model if name == "title-model" else model,
+            title_model="title-model",
             embeddings_factory=lambda: DeterministicFakeEmbedding(size=32),
             index_dir=tmp_path / "indexes",
             news_dir=tmp_path / "news",
@@ -46,9 +57,23 @@ def make_client(tmp_path):
             tavily_client=FakeTavily(ARTICLES),
             auto_title=auto_title,
         )
-        return TestClient(create_app(services))
+        client = TestClient(create_app(services))
+        if signed_in:
+            sign_in(client)
+        return client
 
     return _make
+
+
+def sign_in(client, username="tester", password="correct horse"):
+    """Create the account on first use, otherwise log in to it."""
+    if client.get("/api/auth/status").json()["has_users"]:
+        response = client.post("/api/auth/login", json={"login": username, "password": password})
+        if response.status_code == 200:
+            return response.json()
+    response = client.post("/api/auth/register", json={"username": username, "password": password})
+    assert response.status_code == 201, response.text
+    return response.json()
 
 
 def new_chat(client, mode="chat"):
@@ -80,7 +105,7 @@ def test_chat_crud_and_validation(make_client):
 
 
 def test_message_streams_tokens_and_sets_title(make_client):
-    client = make_client(AIMessage("Hello there!"), AIMessage("Greeting Chat"), auto_title=True)
+    client = make_client(AIMessage("Hello there!"), auto_title=True, titles=[AIMessage("Greeting Chat")])
     chat = new_chat(client)
 
     response = client.post(f"/api/chats/{chat['id']}/messages", json={"content": "hi"})
@@ -159,14 +184,27 @@ def test_docs_upload_and_cited_answer(make_client):
     assert client.get(f"/api/chats/{chat['id']}/messages").json()["documents"] == ["notes.txt"]
 
 
-def test_news_run_saves_summary(make_client):
-    client = make_client(AIMessage("### 2026-12-04\n- summary"))
+def test_news_review_save_and_discard(make_client):
+    client = make_client(AIMessage("### 2026-12-04\n- draft"), AIMessage("other draft"))
 
     events = parse_sse(client.post("/api/news/runs", json={"frequency": "daily"}).text)
-    assert events[0][0] == "run"
-    assert ("saved", {"frequency": "daily", "location": "AINews/daily_summary.md"}) in events
-    assert not any(e == "interrupt" for e, _ in events)
-    assert client.get("/api/news/daily").json()["markdown"] == "# Daily AI News Summary\n\n### 2026-12-04\n- summary\n"
+    run_id = events[0][1]["run_id"]
+    interrupt = next(d for e, d in events if e == "interrupt")
+    assert interrupt["summary"] == "### 2026-12-04\n- draft"
+    assert client.get("/api/news/daily").json()["markdown"] is None
+
+    saved = client.post(f"/api/news/runs/{run_id}/resume", json={"action": "save", "summary": "edited"}).json()
+    assert saved == {"status": "saved", "frequency": "daily", "entry": TODAY}
+    news = client.get("/api/news/daily").json()
+    assert news["markdown"] == "# Daily AI News Summary\n\nedited\n"
+    assert news["entry"] == TODAY and news["entries"] == [TODAY]
+    assert news_threads(client) == []  # the finished run's saved state was deleted
+
+    events = parse_sse(client.post("/api/news/runs", json={"frequency": "weekly"}).text)
+    run_id = events[0][1]["run_id"]
+    discarded = client.post(f"/api/news/runs/{run_id}/resume", json={"action": "discard"}).json()
+    assert discarded["status"] == "discarded"
+    assert client.get("/api/news/weekly").json()["markdown"] is None
     assert client.post("/api/news/runs", json={"frequency": "hourly"}).status_code == 400
 
 
@@ -189,87 +227,198 @@ def test_missing_keys_return_clear_error(make_client):
     assert response.status_code == 400 and "OPENAI_API_KEY" in response.json()["detail"]
 
 
-def test_news_history_endpoints(make_client):
-    client = make_client(AIMessage("first"), AIMessage("second"))
-    client.post("/api/news/runs", json={"frequency": "daily"})
-    history = client.get("/api/news/daily/history").json()
-    assert len(history) == 1
-    entry = client.get(f"/api/news/daily/history/{history[0]['id']}").json()
-    assert entry["markdown"] == "# Daily AI News Summary\n\nfirst\n"
-
-    assert client.get("/api/news/daily/history/..%2F..%2Fapp").status_code == 404  # only dated ids
-    assert client.get("/api/news/daily/history/2000-01-01_000000").status_code == 404
-    assert client.get("/api/news/weekly/history").json() == []
-    assert client.get("/api/news/hourly/history").status_code == 400
-
-
-def test_remove_and_replace_documents(make_client):
-    client = make_client()
-    chat = new_chat(client, mode="docs")
-    upload = lambda name, text: client.post(
-        f"/api/chats/{chat['id']}/documents", files={"files": (name, text, "text/plain")}
-    ).json()
-
-    upload("a.txt", b"Alpha facts.")
-    assert upload("b.txt", b"Beta facts.")["documents"] == ["a.txt", "b.txt"]
-    assert upload("a.txt", b"New alpha facts.")["documents"] == ["b.txt", "a.txt"]  # replaced, not duplicated
-
-    services = client.app.state.services
-    store, _ = services.get_index(chat["id"])
-    sources = sorted(doc.metadata["source"] for doc in store.docstore._dict.values())
-    assert sources == ["a.txt", "b.txt"]  # the old a.txt chunk is gone
-
-    assert client.delete(f"/api/chats/{chat['id']}/documents/a.txt").json() == {"documents": ["b.txt"]}
-    store, _ = services.get_index(chat["id"])
-    assert [doc.metadata["source"] for doc in store.docstore._dict.values()] == ["b.txt"]
-    assert client.delete(f"/api/chats/{chat['id']}/documents/a.txt").status_code == 404
-
-    assert client.delete(f"/api/chats/{chat['id']}/documents/b.txt").json() == {"documents": []}
-    assert services.get_index(chat["id"]) == (None, None)  # nothing left: index removed
-
-
-def test_token_usage_is_recorded(make_client):
-    reply = AIMessage("hello", usage_metadata={"input_tokens": 12, "output_tokens": 5, "total_tokens": 17})
-    news = AIMessage("news", usage_metadata={"input_tokens": 100, "output_tokens": 40, "total_tokens": 140})
-    client = make_client(reply, news)
+def test_custom_instructions_are_saved_and_sent_to_the_model(make_client, monkeypatch):
+    client = make_client(AIMessage("ok"))
     chat = new_chat(client)
+    updated = client.patch(f"/api/chats/{chat['id']}", json={"instructions": "Always answer in Urdu."}).json()
+    assert updated["instructions"] == "Always answer in Urdu."
+    assert client.patch(f"/api/chats/{chat['id']}", json={"instructions": "x" * 4001}).status_code == 422
+
+    seen = []
+    original = FakeChatModel._stream
+
+    def recording_stream(self, messages, *args, **kwargs):
+        seen.append(messages)
+        yield from original(self, messages, *args, **kwargs)
+
+    monkeypatch.setattr(FakeChatModel, "_stream", recording_stream)
     client.post(f"/api/chats/{chat['id']}/messages", json={"content": "hi"})
-    client.post("/api/news/runs", json={"frequency": "daily"})
-
-    usage = client.get("/api/usage").json()
-    assert usage["today"] == {"requests": 2, "input_tokens": 112, "output_tokens": 45}
-    assert usage["all_time"] == usage["today"]
-    assert {row["name"]: row["input_tokens"] for row in usage["by_kind"]} == {"news": 100, "chat": 12}
-    assert usage["by_model"][0]["name"] == "fake-model"
+    system = seen[0][0]
+    assert system.type == "system" and "Always answer in Urdu." in system.content
 
 
-def test_models_the_key_cannot_use_are_hidden(make_client):
-    client = make_client()
-    services = client.app.state.services
-    services.models = ["model-a", "model-b", "model-c"]
-    services.model_lister = lambda: ["model-b", "model-c", "other"]
-    assert client.get("/api/config").json()["models"] == ["model-b", "model-c"]
-
+def test_a_running_chat_rejects_a_second_message(make_client):
+    client = make_client(AIMessage("first"), AIMessage("second"))
     chat = new_chat(client)
-    assert chat["model"] == "model-b"  # default is the first usable one
-    # a configured but unusable model falls back to the default; an unknown one is an error
-    assert client.post("/api/chats", json={"mode": "chat", "model": "model-a"}).json()["model"] == "model-b"
-    assert client.post("/api/chats", json={"mode": "chat", "model": "nope"}).status_code == 400
+    locks = client.app.state.chat_locks
+    token = locks.acquire(chat["id"])  # pretend another tab is mid-answer
+    response = client.post(f"/api/chats/{chat['id']}/messages", json={"content": "hi"})
+    assert response.status_code == 409 and "still answering" in response.json()["detail"]
+    assert client.delete(f"/api/chats/{chat['id']}").status_code == 409
+
+    locks.release(chat["id"], token)
+    events = parse_sse(client.post(f"/api/chats/{chat['id']}/messages", json={"content": "hi"}).text)
+    assert "".join(d["text"] for e, d in events if e == "token") == "first"
+    assert not locks.is_running(chat["id"])  # released when the stream ended
 
 
-def test_model_check_failure_keeps_the_configured_list(make_client):
+def test_news_topic_history_and_cleanup_without_review(make_client):
+    client = make_client(AIMessage("### 2026-12-04\n- story"))
+    tavily = client.app.state.services.tavily_client
+    events = parse_sse(client.post("/api/news/runs", json={"frequency": "weekly", "review": False, "topic": "AI chips"}).text)
+    assert ("saved", {"frequency": "weekly", "entry": TODAY}) in events
+    assert tavily.calls[-1]["query"] == "AI chips"
+    assert news_threads(client) == []
+
+    news = client.get("/api/news/weekly").json()
+    assert news["entries"] == [TODAY] and "_Topic: AI chips_" in news["markdown"]
+    assert client.get(f"/api/news/weekly?entry={TODAY}").json()["markdown"] == news["markdown"]
+    assert client.get("/api/news/weekly?entry=2020-01-01").json()["markdown"] is None
+    assert client.get("/api/news/weekly?entry=../../etc").status_code == 400
+    assert "news_default_topic" in client.get("/api/config").json()
+
+
+def test_leftover_news_runs_are_removed_at_startup(make_client):
+    client = make_client(AIMessage("draft"))
+    client.post("/api/news/runs", json={"frequency": "daily"})  # paused for review, never answered
+    assert len(news_threads(client)) == 1
+    restarted = make_client()
+    assert news_threads(restarted) == []
+
+
+def test_remove_one_document(make_client):
+    client = make_client()
+    chat = new_chat(client, "docs")
+    url = f"/api/chats/{chat['id']}/documents"
+    client.post(url, files=[("files", ("a.txt", b"Alpha facts.", "text/plain")), ("files", ("b.txt", b"Beta facts.", "text/plain"))])
+
+    assert client.delete(f"{url}/a.txt").json() == {"documents": ["b.txt"]}
+    services = client.app.state.services
+    store, _ = services.get_index(chat["id"])
+    assert {doc.metadata["source"] for doc in store.documents.values()} == {"b.txt"}
+    assert client.delete(f"{url}/missing.txt").status_code == 404
+
+    assert client.delete(f"{url}/b.txt").json() == {"documents": []}
+    assert services.get_index(chat["id"]) == (None, None)
+    assert client.get(f"/api/chats/{chat['id']}/messages").json()["documents"] == []
+
+
+def test_caches_are_bounded(make_client):
     client = make_client()
     services = client.app.state.services
-
-    def broken():
-        raise ConnectionError("offline")
-
-    services.model_lister = broken
-    assert client.get("/api/config").json()["models"] == ["fake-model"]
+    services.max_cached_graphs = 2
+    for ask, review in ((True, True), (False, True), (True, False)):
+        services.graph("Basic Chatbot", "fake-model", ask_before_search=ask, review_news=review)
+    assert len(services._graphs) == 2
 
 
-def test_requests_get_a_request_id(make_client):
+def test_uploading_a_file_again_replaces_its_old_passages(make_client):
     client = make_client()
-    response = client.get("/api/chats")
-    assert len(response.headers["X-Request-ID"]) == 12
-    assert client.get("/api/chats", headers={"X-Request-ID": "abc123"}).headers["X-Request-ID"] == "abc123"
+    chat = new_chat(client, "docs")
+    url = f"/api/chats/{chat['id']}/documents"
+    client.post(url, files=[("files", ("a.txt", b"Old alpha facts.", "text/plain")), ("files", ("b.txt", b"Beta facts.", "text/plain"))])
+    response = client.post(url, files=[("files", ("a.txt", b"New alpha facts.", "text/plain"))])
+
+    assert response.json()["documents"] == ["a.txt", "b.txt"]
+    store, _ = client.app.state.services.get_index(chat["id"])
+    texts = sorted(doc.page_content for doc in store.documents.values())
+    assert texts == ["Beta facts.", "New alpha facts."]
+
+
+def test_a_new_upload_that_replaces_every_file_still_works(make_client):
+    client = make_client()
+    chat = new_chat(client, "docs")
+    url = f"/api/chats/{chat['id']}/documents"
+    client.post(url, files=[("files", ("a.txt", b"Old alpha facts.", "text/plain"))])
+    client.post(url, files=[("files", ("a.txt", b"New alpha facts.", "text/plain"))])
+
+    store, _ = client.app.state.services.get_index(chat["id"])
+    assert [doc.page_content for doc in store.documents.values()] == ["New alpha facts."]
+
+
+def test_requests_for_other_host_names_are_refused(make_client):
+    """A page that points its own domain at 127.0.0.1 (DNS rebinding) must not reach the app."""
+    client = make_client()
+    assert client.get("/api/chats", headers={"Host": "attacker.example"}).status_code == 400
+    assert client.get("/api/chats", headers={"Host": "localhost:8000"}).status_code == 200
+    assert client.get("/api/chats", headers={"Host": "127.0.0.1:8000"}).status_code == 200
+
+
+def test_a_stopped_reply_keeps_the_text_written_so_far(tmp_path):
+    from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+    from langchain_core.messages import HumanMessage
+
+    from src.langgraphagenticai.api.streaming import run_events
+    from src.langgraphagenticai.graph.graph_builder import GraphBuilder
+
+    model = GenericFakeChatModel(messages=iter([AIMessage("one two three four")]))  # streams word by word
+    graph = GraphBuilder(model).setup_graph("Basic Chatbot")
+    config = {"configurable": {"thread_id": "t1"}}
+    events = run_events(graph, {"messages": [HumanMessage("count")]}, config, save_partial=True)
+    assert next(events) == ("token", {"text": "one"})
+    next(events)
+    events.close()  # what happens when the user clicks Stop
+
+    messages = graph.get_state(config).values["messages"]
+    assert [type(m).__name__ for m in messages] == ["HumanMessage", "AIMessage"]
+    assert messages[-1].content.startswith("one") and messages[-1].content != "one two three four"
+
+
+def test_a_rename_during_the_first_reply_is_not_overwritten_by_the_ai_title(make_client):
+    client = make_client(AIMessage("Hello there!"), auto_title=True, titles=[AIMessage("Greeting Chat")])
+    chat = new_chat(client)
+    client.app.state.services.store.update(chat["id"], title="My own name")  # simulates a rename racing the title
+    services = client.app.state.services
+    # The provisional title check is what protects a rename; call the flow end to end.
+    client.post(f"/api/chats/{chat['id']}/messages", json={"content": "hi"})
+    assert services.store.get(chat["id"])["title"] == "My own name"
+
+
+def test_usage_is_counted_per_chat_with_optional_prices():
+    from src.langgraphagenticai.api.streaming import chat_usage
+
+    def reply(model_name, tokens_in, tokens_out):
+        return AIMessage(
+            "x",
+            usage_metadata={"input_tokens": tokens_in, "output_tokens": tokens_out, "total_tokens": tokens_in + tokens_out},
+            response_metadata={"model_name": model_name},
+        )
+
+    messages = [reply("gpt-nano-2026-01-01", 1_000_000, 0), reply("gpt-nano", 0, 500_000)]
+    assert chat_usage(messages) == {"input_tokens": 1_000_000, "output_tokens": 500_000, "total_tokens": 1_500_000, "cost": None}
+    assert chat_usage(messages, {"gpt-nano": (0.10, 0.40)})["cost"] == 0.3
+    assert chat_usage(messages + [reply("other", 1, 1)], {"gpt-nano": (0.10, 0.40)})["cost"] is None  # unknown price
+
+
+def test_messages_end_with_a_usage_event(make_client):
+    client = make_client(AIMessage("Hello there!"))
+    chat = new_chat(client)
+    events = parse_sse(client.post(f"/api/chats/{chat['id']}/messages", json={"content": "hi"}).text)
+    assert [e for e, _ in events][-2:] == ["usage", "done"]
+    assert client.get(f"/api/chats/{chat['id']}/messages").json()["usage"]["total_tokens"] >= 0
+
+
+def test_upload_limits(make_client, monkeypatch):
+    import src.langgraphagenticai.api.server as server
+
+    client = make_client()
+    chat = new_chat(client, "docs")
+    url = f"/api/chats/{chat['id']}/documents"
+    monkeypatch.setattr(server, "MAX_UPLOAD_MB", 1)
+    response = client.post(url, files=[("files", ("big.txt", b"x" * (1024 * 1024 + 1), "text/plain"))])
+    assert response.status_code == 413 and "big.txt" in response.json()["detail"]
+
+    monkeypatch.setattr(server, "MAX_UPLOAD_FILES", 2)
+    files = [("files", (f"{n}.txt", b"text", "text/plain")) for n in range(3)]
+    assert client.post(url, files=files).status_code == 400
+    assert client.get(f"/api/chats/{chat['id']}/messages").json()["documents"] == []
+
+
+def test_a_news_review_cannot_be_saved_twice_at_once(make_client):
+    client = make_client(AIMessage("Draft summary"))
+    events = parse_sse(client.post("/api/news/runs", json={"frequency": "daily"}).text)
+    run_id = next(data["run_id"] for event, data in events if event == "run")
+    token = client.app.state.chat_locks.acquire(run_id)  # a first Save still in progress
+    assert client.post(f"/api/news/runs/{run_id}/resume", json={"action": "save"}).status_code == 409
+    client.app.state.chat_locks.release(run_id, token)
+    assert client.post(f"/api/news/runs/{run_id}/resume", json={"action": "save"}).json()["status"] == "saved"

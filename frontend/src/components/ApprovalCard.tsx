@@ -16,7 +16,6 @@ export function ApprovalCard({ pending, onDecide }: { pending: ToolApproval; onD
           </li>
         ))}
       </ul>
-      <p className="mt-2 text-xs text-faint">Approving also lets it run a few follow-up searches for this question.</p>
       <div className="mt-3 flex gap-2">
         <button
           type="button"

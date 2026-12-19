@@ -57,7 +57,7 @@ export function ChatView(props: ChatViewProps) {
       tall={tall}
       disabled={!!pending || needsDocs || props.uploading.length > 0}
       placeholder={
-        pending ? 'Approve or deny the search above' : needsDocs ? 'Attach a PDF, Word, TXT or MD file to start chatting with it' : PLACEHOLDERS[mode]
+        pending ? 'Approve or deny the search above' : needsDocs ? 'Attach a PDF, TXT or MD file to start chatting with it' : PLACEHOLDERS[mode]
       }
     />
   )

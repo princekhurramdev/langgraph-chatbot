@@ -34,9 +34,3 @@ export function domainOf(url: string) {
     return url
   }
 }
-
-/** Seconds as a short countdown: 45 -> "45s", 113 -> "1:53". */
-export function formatCountdown(seconds: number) {
-  if (seconds < 60) return `${seconds}s`
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
-}

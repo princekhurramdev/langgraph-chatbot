@@ -28,21 +28,23 @@ class GraphBuilder:
         tavily_api_key=None,
         vector_store=None,
         ask_before_search=True,
+        review_news=True,
         checkpointer=None,
         web_tools=None,
         tavily_client=None,
         news_output_dir=AINEWS_DIR,
-        news_store=None,
+        max_history_tokens=None,
     ):
         self.llm = model
         self.tavily_api_key = tavily_api_key
         self.vector_store = vector_store
         self.ask_before_search = ask_before_search
+        self.review_news = review_news
         self.checkpointer = checkpointer
         self.web_tools = web_tools
         self.tavily_client = tavily_client
         self.news_output_dir = news_output_dir
-        self.news_store = news_store
+        self.max_history_tokens = max_history_tokens  # None = send the whole conversation
 
     def _require_tavily_key(self):
         if not self.tavily_api_key:
@@ -51,7 +53,7 @@ class GraphBuilder:
     def _tool_loop_graph(self, tools, system_prompt=None, require_approval=False):
         """chatbot -> (approve_search) -> tools -> chatbot ... until no tool calls."""
         graph = StateGraph(State)
-        graph.add_node("chatbot", ChatbotWithToolNode(self.llm, system_prompt).create_chatbot(tools))
+        graph.add_node("chatbot", ChatbotWithToolNode(self.llm, system_prompt, self.max_history_tokens).create_chatbot(tools))
         graph.add_node("tools", create_tool_node(tools))
         graph.add_edge(START, "chatbot")
 
@@ -67,7 +69,7 @@ class GraphBuilder:
     def basic_chatbot_build_graph(self):
         """START -> chatbot -> END"""
         graph = StateGraph(State)
-        graph.add_node("chatbot", BasicChatbotNode(self.llm).process)
+        graph.add_node("chatbot", BasicChatbotNode(self.llm, max_history_tokens=self.max_history_tokens).process)
         graph.add_edge(START, "chatbot")
         graph.add_edge("chatbot", END)
         return graph
@@ -88,12 +90,12 @@ class GraphBuilder:
         return self._tool_loop_graph(tools, system_prompt=DOCS_SYSTEM_PROMPT)
 
     def ai_news_build_graph(self):
-        """fetch_news -> summarize_news -> save_result"""
+        """fetch_news -> summarize_news -> (review_summary) -> save_result"""
         client = self.tavily_client
         if client is None:
             self._require_tavily_key()
             client = TavilyClient(api_key=self.tavily_api_key)
-        node = AINewsNode(self.llm, client, output_dir=self.news_output_dir, news_store=self.news_store)
+        node = AINewsNode(self.llm, client, output_dir=self.news_output_dir)
 
         graph = StateGraph(NewsState)
         graph.add_node("fetch_news", node.fetch_news)
@@ -102,7 +104,11 @@ class GraphBuilder:
 
         graph.add_edge(START, "fetch_news")
         graph.add_edge("fetch_news", "summarize_news")
-        graph.add_edge("summarize_news", "save_result")
+        if self.review_news:
+            graph.add_node("review_summary", node.review_summary, destinations=("save_result", END))
+            graph.add_edge("summarize_news", "review_summary")
+        else:
+            graph.add_edge("summarize_news", "save_result")
         graph.add_edge("save_result", END)
         return graph
 

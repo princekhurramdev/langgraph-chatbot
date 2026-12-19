@@ -16,7 +16,9 @@ class NewsState(TypedDict, total=False):
 
     messages: Annotated[list[AnyMessage], add_messages]
     frequency: str
+    topic: str  # what to search for; empty means the default AI news topic
     news_data: list[dict[str, Any]]
     summary: str
     filename: str
-    status: str  # "saved" once the summary is written
+    entry: str  # the saved file's date, YYYY-MM-DD
+    status: str  # "saved" or "discarded"

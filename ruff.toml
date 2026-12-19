@@ -1,0 +1,15 @@
+# Python lint settings:  python -m ruff check .   (add --fix to apply safe fixes)
+line-length = 130
+target-version = "py311"
+extend-exclude = ["frontend", "data", "backups", "AINews"]
+
+[lint]
+# E/F: errors and undefined names, W: whitespace, I: import order, B: likely bugs, UP: modern syntax
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = [
+    "E501",  # long prompt strings are fine
+    "B008",  # FastAPI declares parameters as File(...) / Query(...) defaults
+]
+
+[lint.isort]
+known-first-party = ["src", "tests"]

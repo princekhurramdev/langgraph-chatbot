@@ -1,5 +1,22 @@
 export type Mode = 'chat' | 'web' | 'docs'
 
+export interface User {
+  id: string
+  username: string
+  email: string | null
+}
+
+/** Called when the server answers 401: the session ended (signed out elsewhere, expired, password reset). */
+let onSignedOut: () => void = () => {}
+export function setSignedOutHandler(handler: () => void) {
+  onSignedOut = handler
+}
+
+/** A 401 from anywhere but the sign-in endpoints means the session is gone. */
+function checkSession(url: string, status: number) {
+  if (status === 401 && !url.startsWith('/api/auth/')) onSignedOut()
+}
+
 export interface Chat {
   id: string
   title: string
@@ -7,6 +24,15 @@ export interface Chat {
   model: string
   created_at: number
   updated_at: number
+  instructions: string
+}
+
+/** Tokens used by a chat's replies; cost (USD) only when prices are set in app_config.ini. */
+export interface Usage {
+  input_tokens: number
+  output_tokens: number
+  total_tokens: number
+  cost: number | null
 }
 
 export interface Config {
@@ -14,8 +40,7 @@ export interface Config {
   modes: { id: Mode; label: string; description: string }[]
   upload_types: string[]
   keys: { openai: boolean; tavily: boolean }
-  /** Login with Supabase; both values are public and safe in the browser. */
-  auth: { enabled: boolean; supabase_url: string | null; publishable_key: string | null }
+  news_default_topic: string
 }
 
 export interface Source {
@@ -50,77 +75,34 @@ export interface ToolApproval {
   tool_calls: { name: string; args: Record<string, unknown> }[]
 }
 
+export interface NewsReview {
+  type: 'news_review'
+  frequency: string
+  summary: string
+}
+
 export interface ChatHistory {
   chat: Chat
   items: Item[]
   pending: ToolApproval | null
   documents: string[]
-}
-
-export interface UsageTotals {
-  requests: number
-  input_tokens: number
-  output_tokens: number
-}
-
-export interface Usage {
-  today: UsageTotals
-  last_7_days: UsageTotals
-  all_time: UsageTotals
-  by_model: (UsageTotals & { name: string })[]
-  by_kind: (UsageTotals & { name: string })[]
+  usage: Usage
 }
 
 export interface NewsFile {
   frequency: string
+  /** The date (YYYY-MM-DD) of the summary shown, or null if none is saved. */
+  entry: string | null
+  /** Every saved date for this frequency, newest first. */
+  entries: string[]
   markdown: string | null
   updated_at: number | null
-  /** Where the summary is kept: a file path, or the Supabase table. */
-  location?: string | null
-}
-
-/** The API's address. Empty = same site (dev proxy, or FastAPI serving the built app); on Vercel, the Render URL. */
-export const API_BASE = (import.meta.env.VITE_API_URL ?? '').replace(/\/+$/, '')
-
-let getToken: () => Promise<string | null> = async () => null
-let onUnauthorized: () => void = () => {}
-
-/** Called by the sign-in gate: how to get the current access token, and what to do when the server rejects it. */
-export function setAuth(tokenSource: () => Promise<string | null>, unauthorized: () => void) {
-  getToken = tokenSource
-  onUnauthorized = unauthorized
-}
-
-/** fetch() against the API with the sign-in token attached. */
-async function apiFetch(url: string, init: RequestInit = {}) {
-  const token = await getToken()
-  const headers = new Headers(init.headers)
-  if (token) headers.set('Authorization', `Bearer ${token}`)
-  const response = await fetch(API_BASE + url, { ...init, headers })
-  if (response.status === 401 && token) onUnauthorized()
-  return response
-}
-
-/** An error from the server; `retryAfter` (seconds) is set when a usage limit was reached (HTTP 429). */
-export class ApiError extends Error {
-  readonly status: number
-  readonly retryAfter?: number
-
-  constructor(message: string, status: number, retryAfter?: number) {
-    super(message)
-    this.status = status
-    this.retryAfter = retryAfter
-  }
-}
-
-async function apiError(response: Response) {
-  const retryAfter = Number(response.headers.get('Retry-After')) || undefined
-  return new ApiError(await errorMessage(response), response.status, retryAfter)
 }
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await apiFetch(url, init)
-  if (!response.ok) throw await apiError(response)
+  const response = await fetch(url, init)
+  checkSession(url, response.status)
+  if (!response.ok) throw new Error(await errorMessage(response))
   return (response.status === 204 ? undefined : await response.json()) as T
 }
 
@@ -140,35 +122,60 @@ const json = (method: string, body: unknown): RequestInit => ({
 })
 
 export const api = {
+  /** The signed-in user, or null when nobody is signed in. */
+  me: async () => {
+    const response = await fetch('/api/auth/me')
+    if (response.status === 401) return null
+    if (!response.ok) throw new Error(await errorMessage(response))
+    return (await response.json()) as User
+  },
+  authStatus: () => request<{ has_users: boolean }>('/api/auth/status'),
+  login: (login: string, password: string, remember: boolean) =>
+    request<User>('/api/auth/login', json('POST', { login, password, remember })),
+  register: (username: string, email: string, password: string, remember: boolean) =>
+    request<User>('/api/auth/register', json('POST', { username, email, password, remember })),
+  logout: () => request<void>('/api/auth/logout', { method: 'POST' }),
   config: () => request<Config>('/api/config'),
   chats: () => request<Chat[]>('/api/chats'),
-  createChat: (mode: Mode, model: string) => request<Chat>('/api/chats', json('POST', { mode, model })),
-  updateChat: (id: string, fields: Partial<Pick<Chat, 'title' | 'mode' | 'model'>>) =>
+  createChat: (mode: Mode, model: string, instructions = '') =>
+    request<Chat>('/api/chats', json('POST', { mode, model, instructions })),
+  updateChat: (id: string, fields: Partial<Pick<Chat, 'title' | 'mode' | 'model' | 'instructions'>>) =>
     request<Chat>(`/api/chats/${id}`, json('PATCH', fields)),
   deleteChat: (id: string) => request<void>(`/api/chats/${id}`, { method: 'DELETE' }),
   history: (id: string) => request<ChatHistory>(`/api/chats/${id}/messages`),
+  /** Upload files to a Docs chat. onProgress gets 0-100 while the files are sent (fetch can't report that). */
+  uploadDocuments: (id: string, files: File[], onProgress?: (percent: number) => void) =>
+    new Promise<{ documents: string[]; chunks: number }>((resolve, reject) => {
+      const form = new FormData()
+      files.forEach((file) => form.append('files', file))
+      const xhr = new XMLHttpRequest()
+      xhr.open('POST', `/api/chats/${id}/documents`)
+      xhr.responseType = 'json'
+      xhr.upload.onprogress = (event) => event.lengthComputable && onProgress?.(Math.round((event.loaded / event.total) * 100))
+      xhr.onload = () => {
+        checkSession('/api/chats', xhr.status)
+        if (xhr.status >= 200 && xhr.status < 300) return resolve(xhr.response)
+        const detail = xhr.response?.detail
+        reject(new Error(typeof detail === 'string' ? detail : `${xhr.status} ${xhr.statusText}`))
+      }
+      xhr.onerror = () => reject(new Error('The upload failed. Is the server running?'))
+      xhr.send(form)
+    }),
   removeDocument: (id: string, name: string) =>
     request<{ documents: string[] }>(`/api/chats/${id}/documents/${encodeURIComponent(name)}`, { method: 'DELETE' }),
-  uploadDocuments: (id: string, files: File[]) => {
-    const form = new FormData()
-    files.forEach((file) => form.append('files', file))
-    return request<{ documents: string[]; chunks: number }>(`/api/chats/${id}/documents`, {
-      method: 'POST',
-      body: form,
-    })
-  },
-  usage: () => request<Usage>('/api/usage'),
-  news: (frequency: string) => request<NewsFile>(`/api/news/${frequency}`),
-  newsHistory: (frequency: string) => request<{ id: string; updated_at: number }[]>(`/api/news/${frequency}/history`),
-  newsHistoryEntry: (frequency: string, id: string) => request<NewsFile>(`/api/news/${frequency}/history/${id}`),
+  news: (frequency: string, entry?: string | null) =>
+    request<NewsFile>(`/api/news/${frequency}${entry ? `?entry=${encodeURIComponent(entry)}` : ''}`),
+  resumeNews: (runId: string, action: 'save' | 'discard', summary?: string) =>
+    request<{ status: string; frequency: string }>(`/api/news/runs/${runId}/resume`, json('POST', { action, summary })),
 }
 
 export type StreamHandler = (event: string, data: any) => void
 
 /** POST a JSON body and read the Server-Sent Events response, calling onEvent for each event. */
 export async function streamSSE(url: string, body: unknown, onEvent: StreamHandler, signal?: AbortSignal) {
-  const response = await apiFetch(url, { ...json('POST', body), signal })
-  if (!response.ok || !response.body) throw await apiError(response)
+  const response = await fetch(url, { ...json('POST', body), signal })
+  checkSession(url, response.status)
+  if (!response.ok || !response.body) throw new Error(await errorMessage(response))
 
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
   let buffer = ''
