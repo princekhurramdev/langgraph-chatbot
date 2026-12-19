@@ -32,7 +32,7 @@ interface ComposerProps {
 const SpeechRecognitionImpl: any =
   typeof window !== 'undefined' ? (window as any).SpeechRecognition ?? (window as any).webkitSpeechRecognition : undefined
 
-const toolButton = 'inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 text-[13px] text-muted transition-colors hover:text-fg data-[state=open]:text-fg'
+const toolButton = 'inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 pointer-coarse:min-h-9 pointer-coarse:min-w-8 pointer-coarse:justify-center text-[13px] text-muted transition-colors hover:text-fg data-[state=open]:text-fg'
 
 export function Composer(props: ComposerProps) {
   const { busy, disabled, config, mode } = props
@@ -50,7 +50,8 @@ export function Composer(props: ComposerProps) {
   }, [text])
 
   useEffect(() => {
-    if (!disabled) textareaRef.current?.focus()
+    // On phones and tablets, focusing would pop up the keyboard before it is wanted.
+    if (!disabled && !window.matchMedia?.('(pointer: coarse)').matches) textareaRef.current?.focus()
   }, [disabled, mode])
 
   const canSend = text.trim().length > 0 && !busy && !disabled
@@ -90,7 +91,7 @@ export function Composer(props: ComposerProps) {
   ]
 
   return (
-    <div className="composer-box w-full rounded-2xl border bg-surface/70 p-4 backdrop-blur transition-colors">
+    <div className="composer-box w-full rounded-2xl border bg-surface/70 p-3 sm:p-4 backdrop-blur transition-colors">
       {chips.length > 0 && (
         <div className="mb-3 flex flex-wrap gap-2">
           {chips.map((chip) => (
@@ -134,7 +135,7 @@ export function Composer(props: ComposerProps) {
           placeholder={props.placeholder}
           disabled={disabled}
           className={cn(
-            'flex-1 resize-none bg-transparent leading-7 outline-none placeholder:text-muted disabled:cursor-not-allowed',
+            'min-w-0 flex-1 resize-none bg-transparent leading-7 outline-none placeholder:text-muted disabled:cursor-not-allowed',
             props.tall ? 'min-h-14' : 'min-h-7',
           )}
         />
@@ -143,7 +144,7 @@ export function Composer(props: ComposerProps) {
       <div className="mt-3 flex items-center">
         <div className="flex items-center gap-1">
           <button type="button" className={toolButton} onClick={() => fileRef.current?.click()} title="Attach PDF, TXT or MD files">
-            <Link2 className="size-4 -rotate-45" /> Attach
+            <Link2 className="size-4 -rotate-45" /> <span className="sr-only sm:not-sr-only">Attach</span>
           </button>
           <input
             ref={fileRef}
@@ -162,7 +163,7 @@ export function Composer(props: ComposerProps) {
           <Menu>
             <MenuTrigger asChild>
               <button type="button" className={toolButton}>
-                <SlidersHorizontal className="size-4" /> Settings
+                <SlidersHorizontal className="size-4" /> <span className="sr-only sm:not-sr-only">Settings</span>
               </button>
             </MenuTrigger>
             <MenuContent align="start" side="top" className="w-64">
@@ -185,7 +186,7 @@ export function Composer(props: ComposerProps) {
           <Menu>
             <MenuTrigger asChild>
               <button type="button" className={toolButton}>
-                <LayoutGrid className="size-4" /> Options
+                <LayoutGrid className="size-4" /> <span className="sr-only sm:not-sr-only">Options</span>
                 {mode !== 'chat' && (
                   <span className="ml-0.5 rounded-full bg-accent/15 px-2 py-0.5 text-[11px] text-accent">
                     {config?.modes.find((m) => m.id === mode)?.label}

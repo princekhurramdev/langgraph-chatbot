@@ -14,12 +14,12 @@ export function Message({ item }: { item: Item }) {
       )
     case 'assistant':
       return (
-        <div className="group flex gap-4 animate-fade-up">
+        <div className="group flex gap-2.5 animate-fade-up sm:gap-4">
           <OrbLogo size={26} spinning={item.streaming} className="mt-1" />
           <div className="min-w-0 flex-1">
             <Markdown content={item.content} streaming={item.streaming} />
             {!item.streaming && (
-              <div className="mt-2 flex opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+              <div className="mt-2 flex opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
                 <CopyButton text={item.content} label="" className="rounded-md p-1.5 text-muted hover:bg-surface hover:text-fg" />
               </div>
             )}

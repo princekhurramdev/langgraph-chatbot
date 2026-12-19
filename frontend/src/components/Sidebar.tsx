@@ -29,7 +29,7 @@ export function Sidebar(props: SidebarProps) {
   const [featuresOpen, setFeaturesOpen] = usePersistentState('sidebar-features-open', true)
 
   return (
-    <aside className="flex h-full w-[250px] flex-col bg-sidebar px-3 pt-4 pb-3">
+    <aside className="flex h-full w-[250px] flex-col overflow-y-auto bg-sidebar px-3 pt-4 pb-3">
       {/* Brand */}
       <div className="flex items-center justify-between px-1">
         <div className="flex items-center gap-2.5">
@@ -74,7 +74,7 @@ export function Sidebar(props: SidebarProps) {
 
       {/* Chats */}
       <div className="mt-4 px-1 text-[13px] text-muted">Recent Chats</div>
-      <div className="mt-2 min-h-0 flex-1 space-y-0.5 overflow-y-auto">
+      <div className="mt-2 min-h-0 flex-1 space-y-0.5 overflow-y-auto [@media(max-height:500px)]:flex-none">
         {chats.length === 0 && <p className="px-2 py-1.5 text-sm text-faint">Your chats will appear here.</p>}
         {chats.map((chat) => (
           <ChatRow
@@ -117,7 +117,7 @@ function NavItem({ icon, label, active, onClick }: { icon: ReactNode; label: str
       type="button"
       onClick={onClick}
       className={cn(
-        'flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-sm transition-colors hover:bg-surface',
+        'flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-sm transition-colors hover:bg-surface pointer-coarse:py-2.5',
         active ? 'bg-surface text-fg' : 'text-fg/90',
       )}
     >
@@ -156,7 +156,7 @@ function ChatRow({ chat, active, onOpen, onRename, onDelete }: { chat: Chat; act
 
   return (
     <div className={cn('group flex items-center rounded-lg transition-colors hover:bg-surface', active && 'bg-surface')}>
-      <button type="button" onClick={onOpen} className="flex min-w-0 flex-1 items-center gap-2.5 px-2 py-1.5 text-left text-sm" title={chat.title}>
+      <button type="button" onClick={onOpen} className="flex min-w-0 flex-1 items-center gap-2.5 px-2 py-1.5 text-left text-sm pointer-coarse:py-2.5" title={chat.title}>
         <Icon className="size-4 shrink-0 text-muted" />
         <span className="truncate">{chat.title}</span>
       </button>
@@ -164,7 +164,7 @@ function ChatRow({ chat, active, onOpen, onRename, onDelete }: { chat: Chat; act
         <MenuTrigger asChild>
           <button
             type="button"
-            className="mr-1 flex size-6 items-center justify-center rounded-md text-muted opacity-0 transition-opacity group-hover:opacity-100 hover:text-fg focus:opacity-100 data-[state=open]:opacity-100"
+            className="mr-1 flex size-6 items-center justify-center rounded-md text-muted opacity-0 transition-opacity group-hover:opacity-100 hover:text-fg focus:opacity-100 data-[state=open]:opacity-100 pointer-coarse:size-9 pointer-coarse:opacity-100"
             aria-label="Chat options"
           >
             <Ellipsis className="size-4" />
