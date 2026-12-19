@@ -22,8 +22,21 @@ NEWS_USECASE = "AI News"
 
 # Host names the server answers to. Anything else is refused, so a web page that points its own
 # domain at 127.0.0.1 ("DNS rebinding") can't use this app or its keys. "testserver" is FastAPI's
-# TestClient. Add names here only if you really need them.
-ALLOWED_HOSTS = ["localhost", "127.0.0.1", "testserver"]
+# TestClient. On a server, put its public address in ALLOWED_HOSTS in .env (comma-separated).
+
+
+def env_list(name: str) -> list[str]:
+    return [item.strip() for item in os.getenv(name, "").split(",") if item.strip()]
+
+
+def env_flag(name: str, default: bool) -> bool:
+    value = os.getenv(name, "").strip().lower()
+    return value in ("1", "true", "yes", "on") if value else default
+
+
+ALLOWED_HOSTS = ["localhost", "127.0.0.1", "testserver", *env_list("ALLOWED_HOSTS")]
+SECURE_COOKIES = env_flag("SECURE_COOKIES", False)  # true when the site is served over https
+ALLOW_SIGNUP = env_flag("ALLOW_SIGNUP", True)  # false: no new accounts after the first one
 NEWS_FREQUENCIES = ("daily", "weekly", "monthly")
 
 

@@ -156,7 +156,7 @@ def create_app(services: AppServices | None = None) -> FastAPI:
 
     def start_session(response, user, remember):
         token, max_age = auth.create_session(user["id"], remember)
-        response.set_cookie(SESSION_COOKIE, token, max_age=max_age, httponly=True, samesite="lax", path="/")
+        response.set_cookie(SESSION_COOKIE, token, max_age=max_age, httponly=True, samesite="lax", path="/", secure=settings.SECURE_COOKIES)
         return user
 
     def pick_model(model):
@@ -256,6 +256,8 @@ def create_app(services: AppServices | None = None) -> FastAPI:
     @app.post("/api/auth/register", status_code=201)
     def register(body: Register, response: Response):
         first = auth.count_users() == 0
+        if not first and not settings.ALLOW_SIGNUP:
+            raise HTTPException(403, "Sign-up is closed.")
         try:
             user = auth.create_user(body.username, body.email, body.password)
         except ValueError as error:
