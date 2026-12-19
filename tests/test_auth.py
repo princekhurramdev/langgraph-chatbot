@@ -2,6 +2,7 @@ import sqlite3
 
 import pytest
 
+from src.langgraphagenticai.api import settings
 from src.langgraphagenticai.api.auth import SESSION_COOKIE, AuthStore, LoginThrottle, hash_password, verify_password
 from src.langgraphagenticai.api.store import ChatStore
 from tests import test_api
@@ -158,3 +159,33 @@ def test_reset_password_command(tmp_path, monkeypatch, capsys):
     assert AuthStore(tmp_path / "app.db").authenticate("ada", "brand new pass") is not None
     assert reset_password.main(["nobody"]) == 1
     assert "No account" in capsys.readouterr().out
+
+
+def test_server_settings_are_read_from_the_environment(monkeypatch):
+    monkeypatch.setenv("ALLOWED_HOSTS", " app.example.com, ,203.0.113.5 ")
+    assert settings.env_list("ALLOWED_HOSTS") == ["app.example.com", "203.0.113.5"]
+    monkeypatch.setenv("ALLOW_SIGNUP", "False")
+    assert settings.env_flag("ALLOW_SIGNUP", True) is False
+    monkeypatch.delenv("ALLOW_SIGNUP")
+    assert settings.env_flag("ALLOW_SIGNUP", True) is True
+
+
+def test_only_listed_host_names_are_answered(make_client, monkeypatch):
+    monkeypatch.setattr(settings, "ALLOWED_HOSTS", [*settings.ALLOWED_HOSTS, "app.example.com"])
+    client = make_client(signed_in=False)
+    assert client.get("/api/auth/status", headers={"host": "app.example.com"}).status_code == 200
+    assert client.get("/api/auth/status", headers={"host": "other.example.com"}).status_code == 400
+
+
+def test_secure_cookie_when_served_over_https(make_client, monkeypatch):
+    monkeypatch.setattr(settings, "SECURE_COOKIES", True)
+    created = make_client(signed_in=False).post("/api/auth/register", json={"username": "ada", "password": "pass word 1"})
+    assert "Secure" in created.headers["set-cookie"]
+
+
+def test_closed_sign_up_still_allows_the_first_account(make_client, monkeypatch):
+    monkeypatch.setattr(settings, "ALLOW_SIGNUP", False)
+    client = make_client(signed_in=False)
+    assert client.post("/api/auth/register", json={"username": "ada", "password": "pass word 1"}).status_code == 201
+    second = client.post("/api/auth/register", json={"username": "bob", "password": "pass word 2"})
+    assert second.status_code == 403 and "closed" in second.json()["detail"]
