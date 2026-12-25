@@ -1,5 +1,6 @@
 """Daily limits. The first account is the owner (no limits); "member" is anyone who signs up later."""
 
+import sqlite3
 from dataclasses import replace
 from io import BytesIO
 
@@ -189,3 +190,16 @@ def test_the_shipped_config_has_the_agreed_limits():
     assert (limits.chat, limits.web, limits.docs, limits.uploads, limits.news) == (20, 10, 10, 3, 7)
     assert (limits.message_chars, limits.upload_mb, limits.upload_pages) == (4000, 5, 100)
     assert (limits.searches, limits.signups, limits.utc_offset_hours) == (30, 5, 5)
+
+
+def test_counting_works_in_a_database_from_the_first_hosted_version(tmp_path):
+    db_path = tmp_path / "app.db"
+    old = sqlite3.connect(db_path)
+    with old:
+        old.execute("CREATE TABLE usage (id INTEGER PRIMARY KEY, user_id TEXT, kind TEXT, input_tokens INTEGER)")
+        old.execute("INSERT INTO usage (user_id, kind, input_tokens) VALUES ('u', 'chat', 7)")
+    usage = UsageStore(db_path)
+    assert usage.take("u", "chat", 1)
+    assert not usage.take("u", "chat", 1)
+    assert old.execute("SELECT input_tokens FROM usage").fetchall() == [(7,)]  # the old records are kept
+    old.close()

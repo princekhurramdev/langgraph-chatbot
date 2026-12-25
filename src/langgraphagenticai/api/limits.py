@@ -51,8 +51,9 @@ class UsageStore:
         self._lock = threading.Lock()
         self._conn = sqlite3.connect(db_path, check_same_thread=False)
         with self._lock, self._conn:
+            # Not "usage": databases from the first hosted version have a table of that name with other columns.
             self._conn.execute(
-                """CREATE TABLE IF NOT EXISTS usage (
+                """CREATE TABLE IF NOT EXISTS daily_usage (
                     day TEXT NOT NULL,
                     user_id TEXT NOT NULL,
                     kind TEXT NOT NULL,
@@ -66,7 +67,7 @@ class UsageStore:
 
     def _count(self, day, user_id, kind) -> int:
         row = self._conn.execute(
-            "SELECT count FROM usage WHERE day = ? AND user_id = ? AND kind = ?", (day, user_id, kind)
+            "SELECT count FROM daily_usage WHERE day = ? AND user_id = ? AND kind = ?", (day, user_id, kind)
         ).fetchone()
         return row[0] if row else 0
 
@@ -81,9 +82,9 @@ class UsageStore:
         with self._lock, self._conn:
             if limit and self._count(day, user_id, kind) + amount > limit:
                 return False
-            self._conn.execute("DELETE FROM usage WHERE day < ?", (oldest,))
+            self._conn.execute("DELETE FROM daily_usage WHERE day < ?", (oldest,))
             self._conn.execute(
-                "INSERT INTO usage (day, user_id, kind, count) VALUES (?, ?, ?, ?) "
+                "INSERT INTO daily_usage (day, user_id, kind, count) VALUES (?, ?, ?, ?) "
                 "ON CONFLICT (day, user_id, kind) DO UPDATE SET count = count + excluded.count",
                 (day, user_id, kind, amount),
             )
@@ -93,6 +94,6 @@ class UsageStore:
         """Undo a take() for something that did not happen."""
         with self._lock, self._conn:
             self._conn.execute(
-                "UPDATE usage SET count = MAX(count - ?, 0) WHERE day = ? AND user_id = ? AND kind = ?",
+                "UPDATE daily_usage SET count = MAX(count - ?, 0) WHERE day = ? AND user_id = ? AND kind = ?",
                 (amount, self.today(), user_id, kind),
             )
