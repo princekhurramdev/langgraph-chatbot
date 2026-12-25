@@ -26,11 +26,14 @@ interface ComposerProps {
   onFiles: (files: File[]) => void
   onRemoveDocument: (name: string) => void
   tall?: boolean
+  /** The most characters one message may have. */
+  maxLength?: number
 }
 
-// Browser speech-to-text (Chrome / Edge). Hidden when unsupported.
+// Browser speech-to-text (Chrome / Edge / Safari). Hidden when unsupported, and on plain http:// sites,
+// where browsers refuse to open the microphone.
 const SpeechRecognitionImpl: any =
-  typeof window !== 'undefined' ? (window as any).SpeechRecognition ?? (window as any).webkitSpeechRecognition : undefined
+  typeof window !== 'undefined' && window.isSecureContext ? (window as any).SpeechRecognition ?? (window as any).webkitSpeechRecognition : undefined
 
 const toolButton = 'inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 pointer-coarse:min-h-9 pointer-coarse:min-w-8 pointer-coarse:justify-center text-[13px] text-muted transition-colors hover:text-fg data-[state=open]:text-fg'
 
@@ -91,7 +94,7 @@ export function Composer(props: ComposerProps) {
   ]
 
   return (
-    <div className="composer-box w-full rounded-2xl border bg-surface/70 p-3 sm:p-4 backdrop-blur transition-colors">
+    <div className="composer-box w-full rounded-2xl border bg-surface/70 p-3 sm:p-4 [@media(max-height:500px)]:px-3 [@media(max-height:500px)]:py-1.5 backdrop-blur transition-colors">
       {chips.length > 0 && (
         <div className="mb-3 flex flex-wrap gap-2">
           {chips.map((chip) => (
@@ -107,7 +110,7 @@ export function Composer(props: ComposerProps) {
                   type="button"
                   onClick={() => props.onRemoveDocument(chip.name)}
                   disabled={busy}
-                  className="-mr-1 rounded p-0.5 text-faint transition-colors hover:bg-surface hover:text-fg disabled:opacity-40"
+                  className="-mr-1 rounded p-0.5 pointer-coarse:-my-1 pointer-coarse:-mr-2 pointer-coarse:p-2.5 text-faint transition-colors hover:bg-surface hover:text-fg disabled:opacity-40"
                   title={`Remove ${chip.name} from this chat`}
                   aria-label={`Remove ${chip.name}`}
                 >
@@ -132,6 +135,8 @@ export function Composer(props: ComposerProps) {
             }
           }}
           rows={1}
+          enterKeyHint="send"
+          maxLength={props.maxLength}
           placeholder={props.placeholder}
           disabled={disabled}
           className={cn(
@@ -141,7 +146,7 @@ export function Composer(props: ComposerProps) {
         />
       </div>
 
-      <div className="mt-3 flex items-center">
+      <div className="mt-3 flex items-center [@media(max-height:500px)]:mt-0">
         <div className="flex items-center gap-1">
           <button type="button" className={toolButton} onClick={() => fileRef.current?.click()} title="Attach PDF, TXT or MD files">
             <Link2 className="size-4 -rotate-45" /> <span className="sr-only sm:not-sr-only">Attach</span>
@@ -217,7 +222,7 @@ export function Composer(props: ComposerProps) {
               onClick={toggleMic}
               disabled={disabled}
               className={cn(
-                'flex size-8 items-center justify-center rounded-full bg-surface-2 text-muted transition-colors hover:text-fg disabled:opacity-40',
+                'flex size-8 pointer-coarse:size-10 items-center justify-center rounded-full bg-surface-2 text-muted transition-colors hover:text-fg disabled:opacity-40',
                 listening && 'animate-pulse bg-red-500/20 text-red-500',
               )}
               title={
@@ -234,7 +239,7 @@ export function Composer(props: ComposerProps) {
             <button
               type="button"
               onClick={props.onStop}
-              className="flex size-8 items-center justify-center rounded-full bg-accent text-white shadow-lg shadow-accent/30 transition-opacity hover:opacity-90"
+              className="flex size-8 pointer-coarse:size-10 items-center justify-center rounded-full bg-accent text-white shadow-lg shadow-accent/30 transition-opacity hover:opacity-90"
               title="Stop"
               aria-label="Stop generating"
             >
@@ -245,7 +250,7 @@ export function Composer(props: ComposerProps) {
               type="button"
               onClick={submit}
               disabled={!canSend}
-              className="flex size-8 items-center justify-center rounded-full bg-accent text-white shadow-lg shadow-accent/30 transition-opacity hover:opacity-90 disabled:opacity-40 disabled:shadow-none"
+              className="flex size-8 pointer-coarse:size-10 items-center justify-center rounded-full bg-accent text-white shadow-lg shadow-accent/30 transition-opacity hover:opacity-90 disabled:opacity-40 disabled:shadow-none"
               title="Send"
               aria-label="Send message"
             >

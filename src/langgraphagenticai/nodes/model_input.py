@@ -5,6 +5,8 @@ from datetime import date
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.messages.utils import count_tokens_approximately, trim_messages
 
+from src.langgraphagenticai.identity import IDENTITY_PROMPT
+
 CHAT_SYSTEM_PROMPT = """You are a helpful, friendly assistant. Today's date is {today}.
 Answer clearly and concisely, and use Markdown (short headings, lists, tables, code blocks) when it
 makes the answer easier to read. If you are not sure about something, say so instead of guessing.
@@ -24,7 +26,7 @@ INSTRUCTIONS_HEADER = (
 
 def chat_system_prompt() -> str:
     """The plain-chat system prompt with today's date filled in."""
-    return CHAT_SYSTEM_PROMPT.format(today=date.today().isoformat())
+    return IDENTITY_PROMPT + CHAT_SYSTEM_PROMPT.format(today=date.today().isoformat())
 
 
 def trim_history(messages, max_tokens):

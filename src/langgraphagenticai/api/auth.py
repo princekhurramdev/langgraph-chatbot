@@ -107,6 +107,15 @@ class AuthStore:
         with self._lock:
             return self._conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
 
+    def owner_id(self, username: str = "") -> str | None:
+        """The owner: the account called `username`, or else the first account ever created."""
+        with self._lock:
+            if username:
+                row = self._conn.execute("SELECT id FROM users WHERE username = ?", (username,)).fetchone()
+            else:
+                row = self._conn.execute("SELECT id FROM users ORDER BY created_at, rowid LIMIT 1").fetchone()
+        return row["id"] if row else None
+
     def create_user(self, username: str, email: str, password: str) -> dict:
         username, email = username.strip(), (email or "").strip()
         check_new_account(username, email, password)

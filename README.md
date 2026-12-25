@@ -157,6 +157,22 @@ Or run it by hand: `python -m uvicorn src.langgraphagenticai.api.server:create_a
 
 Models, the title model, optional prices, the embedding model and `MAX_HISTORY_TOKENS` come from `src/langgraphagenticai/config/app_config.ini`; edit the list if a model isn't available to your account.
 
+## Daily limits
+
+For a server that other people use, each account has daily limits, so one person can't run up your OpenAI and Tavily bills. Change them in `app_config.ini` (`0` = no limit) and restart the app.
+
+| Per member, per day | Default | Everyone together, per day | Default |
+|---|---|---|---|
+| Chat questions | 20 | Web searches (chat and news) | 30 |
+| Web search questions | 10 | New accounts | 5 |
+| Document questions | 10 | | |
+| Uploaded files (max 5 MB and 100 pages each) | 3 | | |
+| AI News runs | 7 | | |
+
+Messages can be up to 4,000 characters. Counting starts again at midnight, UTC+5.
+
+The **owner** (the first account created, or `OWNER_USERNAME` in `.env`) has no limits and is the only one who can save AI News; other members get a preview that only they see. The limits are not a billing cap: also set a spending limit with your API providers.
+
 ## Tests
 
 ```powershell
@@ -169,7 +185,7 @@ npm --prefix frontend run build   # TypeScript strict typecheck + production bui
 
 GitHub Actions runs all of these on every push (`.github/workflows/ci.yml`).
 
-The Python suite runs offline, with a fake chat model, a fake Tavily client and fake embeddings. It covers graph routing, approval approve/deny, news review save/discard, news topics and history, RAG citations and hybrid search, document removal, history trimming, custom instructions, the one-run-per-chat lock, bounded caches, chat CRUD, SSE streaming, auto titles, token usage, sign-up and login, per-account chats, the login lockout, password reset, stopped replies being kept, tool calls cut off by Stop, upload limits, re-uploads, the host-name check, backups, the vector store (including converting old indexes), and history surviving a restart.
+The Python suite runs offline, with a fake chat model, a fake Tavily client and fake embeddings. It covers graph routing, approval approve/deny, news review save/discard, news topics and history, RAG citations and hybrid search, document removal, history trimming, custom instructions, the one-run-per-chat lock, bounded caches, chat CRUD, SSE streaming, auto titles, token usage, sign-up and login, per-account chats, the login lockout, password reset, stopped replies being kept, tool calls cut off by Stop, upload limits, daily limits, re-uploads, the host-name check, backups, the vector store (including converting old indexes), and history surviving a restart.
 
 ## Limitations
 

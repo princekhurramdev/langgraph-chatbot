@@ -2,6 +2,7 @@
 
 from configparser import ConfigParser
 
+from src.langgraphagenticai.api.limits import Limits
 from src.langgraphagenticai.paths import APP_CONFIG_FILE
 
 DEFAULT_MAX_HISTORY_TOKENS = 12000
@@ -40,6 +41,24 @@ class Config:
                 raise ValueError(f"MODEL_PRICES entry must look like 'model: 0.25/2.00', got {item!r}") from error
             prices[name.strip()] = (input_price, output_price)
         return prices
+
+    def get_limits(self):
+        def number(key):
+            return self.config["DEFAULT"].getint(key, 0)
+
+        return Limits(
+            chat=number("LIMIT_CHAT_PER_DAY"),
+            web=number("LIMIT_WEB_PER_DAY"),
+            docs=number("LIMIT_DOCS_PER_DAY"),
+            uploads=number("LIMIT_UPLOAD_FILES_PER_DAY"),
+            news=number("LIMIT_NEWS_PER_DAY"),
+            message_chars=number("LIMIT_MESSAGE_CHARS"),
+            upload_mb=number("LIMIT_UPLOAD_MB"),
+            upload_pages=number("LIMIT_UPLOAD_PAGES"),
+            searches=number("LIMIT_SEARCHES_PER_DAY"),
+            signups=number("LIMIT_SIGNUPS_PER_DAY"),
+            utc_offset_hours=self.config["DEFAULT"].getfloat("LIMIT_UTC_OFFSET_HOURS", 0),
+        )
 
     def get_max_history_tokens(self):
         return self.config["DEFAULT"].getint("MAX_HISTORY_TOKENS", DEFAULT_MAX_HISTORY_TOKENS)

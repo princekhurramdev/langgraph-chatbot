@@ -125,3 +125,12 @@ def test_a_chat_stopped_before_its_tool_ran_still_answers(config):
     sent = model.calls[-1]
     tool_ids = {m.tool_call_id for m in sent if isinstance(m, ToolMessage)}
     assert tool_ids == {"call_1"}
+
+
+def test_every_mode_knows_its_name():
+    from src.langgraphagenticai.nodes.model_input import chat_system_prompt
+    from src.langgraphagenticai.rag.retriever_tool import DOCS_SYSTEM_PROMPT
+    from src.langgraphagenticai.tools.search_tool import web_system_prompt
+
+    for prompt in (chat_system_prompt(), web_system_prompt(), DOCS_SYSTEM_PROMPT):
+        assert prompt.startswith("Your name is LangGraph AI.")

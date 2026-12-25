@@ -36,7 +36,7 @@ export function Sidebar(props: SidebarProps) {
           <OrbLogo size={30} />
           <span className="text-[17px] font-medium tracking-tight">LangGraph AI</span>
         </div>
-        <button type="button" onClick={props.onClose} className="rounded-md p-1.5 text-muted transition-colors hover:text-fg" title="Close sidebar" aria-label="Close sidebar">
+        <button type="button" onClick={props.onClose} className="rounded-md p-1.5 text-muted transition-colors hover:text-fg pointer-coarse:p-3" title="Close sidebar" aria-label="Close sidebar">
           <PanelLeft className="size-4" />
         </button>
       </div>
@@ -58,7 +58,7 @@ export function Sidebar(props: SidebarProps) {
         type="button"
         onClick={() => setFeaturesOpen(!featuresOpen)}
         aria-expanded={featuresOpen}
-        className="mt-5 flex w-full items-center justify-between rounded-md px-1 text-[13px] text-muted transition-colors hover:text-fg"
+        className="mt-5 flex w-full pointer-coarse:mt-3 pointer-coarse:py-2 items-center justify-between rounded-md px-1 text-[13px] text-muted transition-colors hover:text-fg"
       >
         Features
         <ChevronDown className={cn('size-4 transition-transform duration-200', !featuresOpen && '-rotate-90')} />
@@ -100,7 +100,7 @@ export function Sidebar(props: SidebarProps) {
         <button
           type="button"
           onClick={props.onSignOut}
-          className="rounded-md p-1.5 text-muted transition-colors hover:bg-surface hover:text-fg"
+          className="rounded-md p-1.5 text-muted transition-colors hover:bg-surface hover:text-fg pointer-coarse:p-3"
           title="Sign out"
           aria-label="Sign out"
         >

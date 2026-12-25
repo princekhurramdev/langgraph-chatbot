@@ -20,7 +20,7 @@ export function Message({ item }: { item: Item }) {
             <Markdown content={item.content} streaming={item.streaming} />
             {!item.streaming && (
               <div className="mt-2 flex opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
-                <CopyButton text={item.content} label="" className="rounded-md p-1.5 text-muted hover:bg-surface hover:text-fg" />
+                <CopyButton text={item.content} label="" className="rounded-md p-1.5 pointer-coarse:p-3 text-muted hover:bg-surface hover:text-fg" />
               </div>
             )}
           </div>

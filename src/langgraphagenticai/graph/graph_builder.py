@@ -10,7 +10,7 @@ from src.langgraphagenticai.nodes.chatbot_with_tool_node import ChatbotWithToolN
 from src.langgraphagenticai.paths import AINEWS_DIR
 from src.langgraphagenticai.rag.retriever_tool import DOCS_SYSTEM_PROMPT, create_retriever_tool
 from src.langgraphagenticai.state.state import NewsState, State
-from src.langgraphagenticai.tools.search_tool import create_tool_node, get_tools, web_system_prompt
+from src.langgraphagenticai.tools.search_tool import create_tool_node, get_tools, limit_tool, web_system_prompt
 
 
 class GraphBuilder:
@@ -34,8 +34,10 @@ class GraphBuilder:
         tavily_client=None,
         news_output_dir=AINEWS_DIR,
         max_history_tokens=None,
+        take_search=None,
     ):
         self.llm = model
+        self.take_search = take_search  # None = searches are not limited
         self.tavily_api_key = tavily_api_key
         self.vector_store = vector_store
         self.ask_before_search = ask_before_search
@@ -80,6 +82,8 @@ class GraphBuilder:
         if tools is None:
             self._require_tavily_key()
             tools = get_tools(self.tavily_api_key)
+        if self.take_search:
+            tools = [limit_tool(tool, self.take_search) for tool in tools]
         return self._tool_loop_graph(tools, system_prompt=web_system_prompt, require_approval=self.ask_before_search)
 
     def chat_with_docs_build_graph(self):
@@ -95,7 +99,7 @@ class GraphBuilder:
         if client is None:
             self._require_tavily_key()
             client = TavilyClient(api_key=self.tavily_api_key)
-        node = AINewsNode(self.llm, client, output_dir=self.news_output_dir)
+        node = AINewsNode(self.llm, client, output_dir=self.news_output_dir, take_search=self.take_search)
 
         graph = StateGraph(NewsState)
         graph.add_node("fetch_news", node.fetch_news)

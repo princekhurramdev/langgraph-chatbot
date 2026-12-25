@@ -9,6 +9,7 @@ import { usePersistentState } from './hooks/usePersistentState'
 import { navigate, useRoute } from './hooks/useRoute'
 import { useTheme } from './hooks/useTheme'
 import { api, type Chat, type Item, type Mode, type User } from './lib/api'
+import { allowanceHint } from './lib/allowance'
 import { cn } from './lib/utils'
 
 // The News page loads only when opened, keeping the first download smaller.
@@ -48,6 +49,7 @@ export default function App({ user, onSignOut }: { user: User; onSignOut: () => 
 
   const config = useQuery({ queryKey: ['config'], queryFn: api.config })
   const chats = useQuery({ queryKey: ['chats'], queryFn: api.chats })
+  const allowance = useQuery({ queryKey: ['allowance'], queryFn: api.allowance })
 
   const [desktopSidebar, setDesktopSidebar] = usePersistentState('sidebar-open', true)
   const [mobileSidebar, setMobileSidebar] = useState(false)
@@ -65,7 +67,11 @@ export default function App({ user, onSignOut }: { user: User; onSignOut: () => 
   const [editingInstructions, setEditingInstructions] = useState(false)
 
   const chatId = route.page === 'chat' ? route.chatId : null
-  const refreshChats = useCallback(() => void queryClient.invalidateQueries({ queryKey: ['chats'] }), [queryClient])
+  // Runs after every reply and upload, so the remaining daily allowance is refreshed with the list.
+  const refreshChats = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: ['chats'] })
+    void queryClient.invalidateQueries({ queryKey: ['allowance'] })
+  }, [queryClient])
   const chat = useChat(chatId, refreshChats)
 
   const activeChat = chats.data?.find((c) => c.id === chatId) ?? (chat.meta?.id === chatId ? chat.meta : undefined)
@@ -139,6 +145,7 @@ export default function App({ user, onSignOut }: { user: User; onSignOut: () => 
       refreshChats()
     } catch (error) {
       chat.pushItem({ role: 'error', content: error instanceof Error ? error.message : String(error) })
+      refreshChats()
     } finally {
       setUploading([])
     }
@@ -277,6 +284,8 @@ export default function App({ user, onSignOut }: { user: User; onSignOut: () => 
               onDecide={(approved) => void chat.resume(approved, { model, askBeforeSearch })}
               config={config.data}
               mode={mode}
+              hint={allowanceHint(allowance.data, mode)}
+              maxLength={allowance.data?.message_chars ?? undefined}
               onModeChange={handleModeChange}
               model={model}
               onModelChange={handleModelChange}

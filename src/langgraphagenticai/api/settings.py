@@ -37,6 +37,8 @@ def env_flag(name: str, default: bool) -> bool:
 ALLOWED_HOSTS = ["localhost", "127.0.0.1", "testserver", *env_list("ALLOWED_HOSTS")]
 SECURE_COOKIES = env_flag("SECURE_COOKIES", False)  # true when the site is served over https
 ALLOW_SIGNUP = env_flag("ALLOW_SIGNUP", True)  # false: no new accounts after the first one
+# The account with no daily limits, and the only one that can save news. Blank = the first account.
+OWNER_USERNAME = os.getenv("OWNER_USERNAME", "").strip()
 NEWS_FREQUENCIES = ("daily", "weekly", "monthly")
 
 

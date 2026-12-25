@@ -22,6 +22,11 @@ export function NewsPage({ model, sidebarOpen, onOpenSidebar }: { model: string;
   const [notice, setNotice] = useState<{ tone: 'ok' | 'info' | 'error'; text: string } | null>(null)
   // Blank topic = the server's default AI news search.
   const [topic, setTopic] = usePersistentState('news-topic', '')
+  // A member's own summary: shown, but not saved, because saved news is shared by everyone.
+  const [preview, setPreview] = useState<string | null>(null)
+  const allowance = useQuery({ queryKey: ['allowance'], queryFn: api.allowance })
+  const news = allowance.data?.items.news
+  const usedUp = news?.left === 0 || allowance.data?.searches_left === 0
   // null = the latest saved summary; otherwise a past date picked from the history list.
   const [entry, setEntry] = useState<string | null>(null)
   const config = useQuery({ queryKey: ['config'], queryFn: api.config })
@@ -30,16 +35,21 @@ export function NewsPage({ model, sidebarOpen, onOpenSidebar }: { model: string;
 
   const fetchNews = async () => {
     setNotice(null)
+    setPreview(null)
     setPhase({ kind: 'fetching', draft: '' })
     let draft = ''
     try {
-      // The summary is saved as soon as it is written (no review step).
+      // The owner's summary is saved as soon as it is written; anyone else gets a preview.
       await streamSSE('/api/news/runs', { frequency, review: false, model, topic: topic.trim() || null }, (event, data) => {
         if (event === 'token') {
           draft += data.text
           setPhase({ kind: 'fetching', draft })
         }
         if (event === 'saved') setNotice({ tone: 'ok', text: `Saved to AINews/${frequency}/${data.entry}.md` })
+        if (event === 'preview') {
+          setPreview(data.summary)
+          setNotice({ tone: 'info', text: 'This summary is only for you and is not saved. It disappears when you leave this page.' })
+        }
         if (event === 'error') setNotice({ tone: 'error', text: data.message })
       })
     } catch (error) {
@@ -48,6 +58,7 @@ export function NewsPage({ model, sidebarOpen, onOpenSidebar }: { model: string;
     setPhase({ kind: 'idle' })
     setEntry(null) // show the summary that was just saved
     void queryClient.invalidateQueries({ queryKey: ['news', frequency] })
+    void queryClient.invalidateQueries({ queryKey: ['allowance'] })
   }
 
   const busy = phase.kind === 'fetching'
@@ -67,7 +78,11 @@ export function NewsPage({ model, sidebarOpen, onOpenSidebar }: { model: string;
 
       <div className="flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-4xl px-4 pt-2 pb-12">
-          <p className="text-muted">Fetch the latest AI news; each summary is saved by date in your AINews folder.</p>
+          <p className="text-muted">
+            {allowance.data && !allowance.data.owner
+              ? 'Read the saved AI news summaries, or fetch a fresh one just for you.'
+              : 'Fetch the latest AI news; each summary is saved by date in your AINews folder.'}
+          </p>
 
           {/* Controls */}
           <div className="mt-5 flex flex-wrap items-center gap-3">
@@ -78,11 +93,13 @@ export function NewsPage({ model, sidebarOpen, onOpenSidebar }: { model: string;
                   type="button"
                   disabled={busy}
                   onClick={() => {
+                    setPreview(null)
+                    setNotice(null)
                     setFrequency(f)
                     setEntry(null)
                   }}
                   className={cn(
-                    'rounded-full px-4 py-1.5 text-sm capitalize transition-colors disabled:opacity-60',
+                    'rounded-full px-4 py-1.5 text-sm capitalize pointer-coarse:py-2 transition-colors disabled:opacity-60',
                     f === frequency ? 'bg-app font-medium shadow-sm dark:bg-surface-2' : 'text-muted hover:text-fg',
                   )}
                 >
@@ -93,7 +110,7 @@ export function NewsPage({ model, sidebarOpen, onOpenSidebar }: { model: string;
             <button
               type="button"
               onClick={fetchNews}
-              disabled={busy}
+              disabled={busy || usedUp}
               className="ml-auto inline-flex w-full items-center justify-center gap-2 rounded-full sm:w-auto bg-accent px-5 py-2 text-sm font-medium text-white shadow-lg shadow-accent/25 transition-opacity hover:opacity-85 disabled:opacity-40"
             >
               <OrbLogo size={18} spinning={phase.kind === 'fetching'} className="ring-2 ring-white/70" />
@@ -107,7 +124,7 @@ export function NewsPage({ model, sidebarOpen, onOpenSidebar }: { model: string;
             <input
               value={topic}
               onChange={(event) => setTopic(event.target.value)}
-              onKeyDown={(event) => event.key === 'Enter' && !busy && void fetchNews()}
+              onKeyDown={(event) => event.key === 'Enter' && !busy && !usedUp && void fetchNews()}
               disabled={busy}
               maxLength={200}
               placeholder={config.data?.news_default_topic ?? 'AI technology news'}
@@ -119,6 +136,14 @@ export function NewsPage({ model, sidebarOpen, onOpenSidebar }: { model: string;
               </button>
             )}
           </label>
+
+          {news && news.limit !== null && (
+            <p className="mt-2 text-right text-xs text-faint">
+              {allowance.data?.searches_left === 0
+                ? "The app's web searches for today are used up."
+                : `${news.left} of ${news.limit} news runs left today`}
+            </p>
+          )}
 
           {notice && (
             <div
@@ -145,8 +170,17 @@ export function NewsPage({ model, sidebarOpen, onOpenSidebar }: { model: string;
             </section>
           )}
 
+          {phase.kind === 'idle' && preview !== null && (
+            <section className="mt-6 rounded-2xl border border-line p-4 sm:p-6">
+              <NewsDigest content={preview} />
+              <button type="button" onClick={() => setPreview(null)} className="mt-4 text-sm text-accent hover:underline">
+                Back to the saved summary
+              </button>
+            </section>
+          )}
+
           {/* Saved summary */}
-          {phase.kind === 'idle' && (
+          {phase.kind === 'idle' && preview === null && (
             <section className="mt-6">
               {saved.isLoading ? (
                 <Loader2 className="size-5 animate-spin text-muted" />

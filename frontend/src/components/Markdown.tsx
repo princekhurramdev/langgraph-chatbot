@@ -2,6 +2,7 @@ import { Check, Copy, FileText } from 'lucide-react'
 import { isValidElement, useState, type ReactNode } from 'react'
 import ReactMarkdown, { type Components, type Options } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { copyText } from '../lib/clipboard'
 import { rehypeHighlightCode } from '../lib/highlight'
 import { cn } from '../lib/utils'
 
@@ -24,9 +25,11 @@ export function CopyButton({ text, label = 'Copy', className }: { text: string; 
     <button
       type="button"
       onClick={() => {
-        void navigator.clipboard.writeText(text)
-        setCopied(true)
-        setTimeout(() => setCopied(false), 1500)
+        void copyText(text).then((done) => {
+          if (!done) return
+          setCopied(true)
+          setTimeout(() => setCopied(false), 1500)
+        })
       }}
       className={cn('inline-flex items-center gap-1.5 rounded-md text-xs transition-colors', className)}
       aria-label={label}
@@ -75,7 +78,7 @@ const components: Components = {
       <div className="my-4 overflow-hidden rounded-xl border border-line bg-[#0d0d0d]">
         <div className="flex items-center justify-between bg-[#2f2f2f] px-4 py-1.5 text-xs text-[#b4b4b4]">
           <span>{language}</span>
-          <CopyButton text={textOf(children).replace(/\n$/, '')} className="text-[#b4b4b4] hover:text-white" />
+          <CopyButton text={textOf(children).replace(/\n$/, '')} className="text-[#b4b4b4] hover:text-white pointer-coarse:min-h-8 pointer-coarse:px-1" />
         </div>
         <pre className="overflow-x-auto p-4 text-[13px] leading-relaxed text-[#ececec]">{children}</pre>
       </div>

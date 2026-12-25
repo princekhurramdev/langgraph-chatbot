@@ -11,8 +11,9 @@ export function MenuContent({ className, ...props }: ComponentProps<typeof Dropd
     <DropdownMenu.Portal>
       <DropdownMenu.Content
         sideOffset={6}
+        collisionPadding={8}
         className={cn(
-          'z-50 min-w-44 overflow-hidden rounded-2xl border border-line bg-app p-1.5 shadow-xl shadow-black/10 animate-fade-up dark:bg-surface dark:shadow-black/40',
+          'z-50 max-h-(--radix-dropdown-menu-content-available-height) max-w-[calc(100vw-1rem)] min-w-44 overflow-x-hidden overflow-y-auto rounded-2xl border border-line bg-app p-1.5 shadow-xl shadow-black/10 animate-fade-up dark:bg-surface dark:shadow-black/40',
           className,
         )}
         {...props}
@@ -56,7 +57,7 @@ export function IconButton({ className, ...props }: ComponentProps<'button'>) {
     <button
       type="button"
       className={cn(
-        'flex size-9 items-center justify-center rounded-lg text-muted transition-colors hover:bg-surface hover:text-fg',
+        'flex size-9 pointer-coarse:size-10 items-center justify-center rounded-lg text-muted transition-colors hover:bg-surface hover:text-fg',
         className,
       )}
       {...props}
