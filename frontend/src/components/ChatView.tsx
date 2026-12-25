@@ -29,6 +29,12 @@ const PLACEHOLDERS: Record<Mode, string> = {
   docs: 'Ask about your documents...',
 }
 
+/** Web and document search steps stay off screen: only the question and the answer are shown. */
+const isSearchActivity = (item: Item) =>
+  item.role === 'tool_call' ||
+  item.role === 'tool' ||
+  (item.role === 'event' && item.content.startsWith('Web search '))
+
 type ComposerPassThrough = Omit<ComponentProps<typeof Composer>, 'placeholder' | 'disabled' | 'tall'>
 
 interface ChatViewProps extends ComposerPassThrough {
@@ -36,10 +42,12 @@ interface ChatViewProps extends ComposerPassThrough {
   pending: ToolApproval | null
   loading: boolean
   onDecide: (approved: boolean) => void
+  /** What is left of today's allowance, or null when there is no limit. */
+  hint: string | null
 }
 
 export function ChatView(props: ChatViewProps) {
-  const { items, pending, busy, mode, loading, onDecide, ...composerProps } = props
+  const { items, pending, busy, mode, loading, onDecide, hint, ...composerProps } = props
   const scrollRef = useRef<HTMLDivElement>(null)
   const stickRef = useRef(true)
 
@@ -95,6 +103,7 @@ export function ChatView(props: ChatViewProps) {
           </div>
 
           {composer(true)}
+          {hint && <p className="mt-2 text-center text-xs text-faint">{hint}</p>}
         </div>
       </div>
     )
@@ -114,16 +123,17 @@ export function ChatView(props: ChatViewProps) {
         className="flex-1 overflow-y-auto"
       >
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 pt-4 pb-10 sm:px-6">
-          {items.map((item, index) => (
-            <Message key={index} item={item} />
-          ))}
+          {items.map((item, index) => (isSearchActivity(item) ? null : <Message key={index} item={item} />))}
           {thinking && <ThinkingIndicator />}
           {pending && !busy && <ApprovalCard pending={pending} onDecide={onDecide} />}
         </div>
       </div>
-      <div className="mx-auto w-full max-w-3xl px-4 pb-4 sm:px-6">
+      <div className="mx-auto w-full max-w-3xl px-4 pb-4 sm:px-6 [@media(max-height:500px)]:pb-1">
         {composer(false)}
-        <p className="mt-2 text-center text-xs text-faint">AI can make mistakes. Check important info.</p>
+        <p className="mt-2 text-center text-xs text-faint [@media(max-height:500px)]:mt-0.5">
+          {hint}
+          <span className="[@media(max-height:500px)]:hidden">{hint && ' · '}AI can make mistakes. Check important info.</span>
+        </p>
       </div>
     </>
   )

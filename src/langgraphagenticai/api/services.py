@@ -12,6 +12,7 @@ from typing import Any
 from langchain_openai import ChatOpenAI, OpenAIEmbeddings
 
 from src.langgraphagenticai.api import settings
+from src.langgraphagenticai.api.limits import CHARS_PER_PAGE, Limits
 from src.langgraphagenticai.api.store import ChatStore
 from src.langgraphagenticai.config.app_config import Config
 from src.langgraphagenticai.graph.graph_builder import GraphBuilder
@@ -50,6 +51,8 @@ class AppServices:
     max_history_tokens: int | None = None  # None = send the whole conversation to the model
     max_cached_graphs: int = MAX_CACHED_GRAPHS
     max_cached_indexes: int = MAX_CACHED_INDEXES
+    limits: Limits = field(default_factory=Limits)  # no limits unless configured
+    take_search: Callable[[Any], bool] | None = None  # set by the server: may this run search the web?
     _graphs: OrderedDict = field(default_factory=OrderedDict)
     _indexes: OrderedDict = field(default_factory=OrderedDict)
     _lock: threading.RLock = field(default_factory=threading.RLock)
@@ -74,6 +77,7 @@ class AppServices:
                     review_news=review_news,
                     checkpointer=self.store.checkpointer,
                     web_tools=self.web_tools,
+                take_search=self.take_search,
                     tavily_client=self.tavily_client,
                     news_output_dir=self.news_dir,
                     max_history_tokens=self.max_history_tokens,
@@ -114,13 +118,14 @@ class AppServices:
         """Ids of the passages in a FAISS store that came from any of the named files."""
         return [doc_id for doc_id, doc in store.documents.items() if doc.metadata.get("source") in names]
 
-    def add_documents(self, chat_id, files):
+    def add_documents(self, chat_id, files, max_pages=0):
         """
         Index (name, bytes) files into the chat's FAISS index. Returns (all_files, new_chunks).
         A file with the same name as one already indexed replaces it (and within one upload, the last copy wins).
         """
         files = list({name: (name, data) for name, data in files}.values())
-        new_store, chunk_count = build_vector_store(load_files(files), self.embeddings_factory())
+        documents = load_files(files, max_pages=max_pages, max_chars=max_pages * CHARS_PER_PAGE)
+        new_store, chunk_count = build_vector_store(documents, self.embeddings_factory())
         with self._lock:
             existing, _ = self.get_index(chat_id)
             if existing is not None:
@@ -187,4 +192,5 @@ def default_services() -> AppServices:
         max_history_tokens=config.get_max_history_tokens(),
         title_model=config.get_title_model(),
         prices=config.get_model_prices(),
+        limits=config.get_limits(),
     )

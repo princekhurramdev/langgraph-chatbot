@@ -33,7 +33,7 @@ export function InstructionsDialog({ initial, forNewChat, onSave, onClose }: Ins
         role="dialog"
         aria-modal="true"
         aria-labelledby="instructions-title"
-        className="relative w-full max-w-lg rounded-2xl border border-line bg-app p-5 shadow-2xl animate-fade-up dark:bg-surface"
+        className="relative max-h-full w-full max-w-lg overflow-y-auto rounded-2xl border border-line bg-app p-5 shadow-2xl animate-fade-up dark:bg-surface"
       >
         <div className="flex items-start gap-3">
           <div className="flex-1">
@@ -59,7 +59,7 @@ export function InstructionsDialog({ initial, forNewChat, onSave, onClose }: Ins
           }}
           rows={7}
           placeholder="For example: Answer in simple English. Use short bullet points. I'm a Python developer."
-          className="mt-4 w-full resize-y rounded-xl border border-line bg-surface/50 p-3 text-sm leading-6 outline-none placeholder:text-faint focus:border-accent dark:bg-surface-2/50"
+          className="mt-4 w-full resize-y [@media(max-height:500px)]:h-24 rounded-xl border border-line bg-surface/50 p-3 text-sm leading-6 outline-none placeholder:text-faint focus:border-accent dark:bg-surface-2/50"
         />
         <div className="mt-1 text-right text-xs text-faint">
           {text.length} / {MAX_LENGTH}

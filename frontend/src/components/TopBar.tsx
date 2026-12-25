@@ -5,7 +5,7 @@ import { cn } from '../lib/utils'
 import { Menu, MenuContent, MenuItem, MenuLabel, MenuTrigger } from './ui'
 
 const pill =
-  'inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-full border border-line bg-frame/40 px-2.5 py-1.5 sm:px-3.5 text-[13px] backdrop-blur transition-colors hover:bg-surface data-[state=open]:bg-surface disabled:opacity-40 disabled:hover:bg-transparent'
+  'inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-full border border-line bg-frame/40 px-2.5 py-1.5 pointer-coarse:min-h-10 sm:px-3.5 text-[13px] backdrop-blur transition-colors hover:bg-surface data-[state=open]:bg-surface disabled:opacity-40 disabled:hover:bg-transparent'
 
 interface TopBarProps {
   config?: Config
@@ -26,7 +26,7 @@ export function TopBar(props: TopBarProps) {
   const { config, model, theme } = props
 
   return (
-    <header className="relative z-10 flex shrink-0 items-center gap-1.5 px-3 pt-4 pb-2 sm:gap-2 sm:px-6">
+    <header className="relative z-10 flex shrink-0 items-center gap-1.5 px-3 pt-4 pb-2 sm:gap-2 sm:px-6 [@media(max-height:500px)]:pt-1.5 [@media(max-height:500px)]:pb-1">
       {!props.sidebarOpen && (
         <button type="button" onClick={props.onOpenSidebar} className={cn(pill, 'px-2.5 sm:px-2.5')} title="Open sidebar" aria-label="Open sidebar">
           <PanelLeft className="size-4" />

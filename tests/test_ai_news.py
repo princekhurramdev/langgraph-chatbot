@@ -19,7 +19,7 @@ class FakeTavily:
         return {"results": self.results}
 
 
-ARTICLES = [{"content": "New model released", "url": "https://example.com/a", "published_date": "2026-12-04"}]
+ARTICLES = [{"content": "New AI model released", "url": "https://example.com/a-new-model-released", "published_date": "2026-12-04"}]
 
 
 def build(model, tavily, tmp_path, review_news=True):
@@ -87,7 +87,7 @@ def test_each_run_uses_its_own_frequency(make_model, tmp_path):
     graph = build(make_model(AIMessage("a"), AIMessage("b")), tavily, tmp_path, review_news=False)
     graph.invoke(news_input("daily"), {"configurable": {"thread_id": "t1"}})
     graph.invoke(news_input("weekly"), {"configurable": {"thread_id": "t2"}})
-    assert [c["time_range"] for c in tavily.calls] == ["d", "w"]
+    assert [c["time_range"] for c in tavily.calls] == ["d", "w", "w", "w", "w"]
 
 
 def test_extract_article_image_reads_og_and_twitter_tags():
@@ -147,3 +147,52 @@ def test_archive_lists_entries_and_migrates_legacy_files(tmp_path):
     assert moved[0].read_text(encoding="utf-8") == "old weekly"
     with pytest.raises(ValueError):
         entry_path(tmp_path, "daily", "../secret")
+
+
+def articles(count):
+    return [
+        {"title": f"Story number {n}", "content": f"Something happened in AI {n}.", "url": f"https://news.example.com/a-new-ai-story-{n}", "published_date": "Fri, 04 Dec 2026 10:00:00 GMT"}
+        for n in range(count)
+    ]
+
+
+def stories(items, day="2026-12-04"):
+    return f"### {day}\n\n" + "\n\n".join(f"#### {i['title']}\n\n[Read more]({i['url']})" for i in items)
+
+
+def summarize(model, found, tmp_path, config, **kwargs):
+    graph = build(model, FakeTavily(found), tmp_path, **kwargs)
+    graph.invoke(news_input("weekly"), config)
+    return pending_interrupt(graph, config)["summary"]
+
+
+def test_a_short_digest_is_topped_up_to_eight_stories(make_model, config, tmp_path):
+    found = articles(12)
+    model = make_model(AIMessage(stories(found[:3])), AIMessage(stories(found[3:8])))
+    summary = summarize(model, found, tmp_path, config)
+    assert summary.count("#### ") == 8
+    assert summary.count("### 2026-12-04\n") == 1  # one heading per date
+
+
+def test_stories_the_model_still_skips_are_written_from_the_search_result(make_model, config, tmp_path):
+    found = articles(10)
+    model = make_model(AIMessage(stories(found[:2])), AIMessage("Sorry."))
+    summary = summarize(model, found, tmp_path, config)
+    assert summary.count("#### ") == 8
+    assert "Something happened in AI 5" in summary and "Sorry" not in summary
+
+
+def test_list_pages_are_dropped_and_a_thin_day_is_widened(make_model, config, tmp_path):
+    listing = {"url": "https://techcrunch.com/category/artificial-intelligence/", "content": "headlines"}
+
+    class ThinDay(FakeTavily):
+        def search(self, **kwargs):
+            self.calls.append(kwargs)
+            return {"results": [*articles(1), listing] if kwargs["time_range"] == "d" else articles(14)}
+
+    tavily = ThinDay([])
+    graph = build(make_model(AIMessage(stories(articles(8)))), tavily, tmp_path)
+    graph.invoke(news_input("daily"), config)
+    assert [c["time_range"] for c in tavily.calls] == ["d", "w"]
+    urls = [item["url"] for item in graph.get_state(config).values["news_data"]]
+    assert len(urls) == 14 and listing["url"] not in urls

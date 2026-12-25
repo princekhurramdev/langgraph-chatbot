@@ -11,7 +11,9 @@ from collections import Counter
 
 from langchain_core.tools import tool
 
-DOCS_SYSTEM_PROMPT = (
+from src.langgraphagenticai.identity import IDENTITY_PROMPT
+
+DOCS_SYSTEM_PROMPT = IDENTITY_PROMPT + (
     "You answer questions about the user's uploaded documents. "
     "Call the search_documents tool before answering any question about the documents. "
     "Base your answer only on the passages it returns and cite them inline using the "

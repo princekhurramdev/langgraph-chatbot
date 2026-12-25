@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from src.langgraphagenticai.api import settings
 from src.langgraphagenticai.api.auth import SESSION_COOKIE, AuthStore, LoginThrottle
 from src.langgraphagenticai.api.chat_locks import ChatLocks
+from src.langgraphagenticai.api.limits import EVERYONE, MEMBER_KINDS, UsageStore
 from src.langgraphagenticai.api.services import AppServices, default_services
 from src.langgraphagenticai.api.store import DEFAULT_TITLE
 from src.langgraphagenticai.api.streaming import (
@@ -51,6 +52,8 @@ MAX_UPLOAD_MB = 25  # per file
 UPLOAD_READ_CHUNK = 1024 * 1024
 CHAT_BUSY = "This chat is still answering. Wait for it to finish, then try again."
 SIGN_IN_FIRST = "Sign in first."
+SEARCHES_USED_UP = "The app has used all its web searches for today. Try again tomorrow."
+OWNER_SAVES_NEWS = "Only the owner of this app can save news."
 OPEN_API_PATHS = ("/api/auth/",)  # everything else under /api needs a signed-in user
 
 
@@ -113,6 +116,16 @@ def create_app(services: AppServices | None = None) -> FastAPI:
     auth = AuthStore(store.db_path)
     throttle = LoginThrottle()
     app.state.auth = auth
+    limits = services.limits
+    usage = UsageStore(store.db_path, limits.utc_offset_hours)
+    app.state.usage = usage
+
+    def take_search(config):
+        """Count one web search. The owner's searches count towards the total but are never refused."""
+        unlimited = config.get("configurable", {}).get("unlimited")
+        return usage.take(EVERYONE, "search", 0 if unlimited else limits.searches)
+
+    services.take_search = take_search
 
     # Added first, so it runs innermost: after the host check and CORS.
     @app.middleware("http")
@@ -148,6 +161,25 @@ def create_app(services: AppServices | None = None) -> FastAPI:
 
     User = Annotated[dict, Depends(signed_in_user)]
 
+    def is_owner(user):
+        return user["id"] == auth.owner_id(settings.OWNER_USERNAME)
+
+    def spend(user, kind, amount=1):
+        """Count a member's use for today, or refuse with a 429 once their limit is reached."""
+        limit = 0 if is_owner(user) else getattr(limits, kind)
+        if usage.take(user["id"], kind, limit, amount):
+            return
+        left = max(limit - usage.used(user["id"], kind), 0)
+        if left:
+            message = f"You have {left} of {limit} {MEMBER_KINDS[kind]} left today. Choose fewer files."
+        else:
+            message = f"You've used all {limit} {MEMBER_KINDS[kind]} for today. Try again tomorrow."
+        raise HTTPException(429, message)
+
+    def require_searches_left(user):
+        if limits.searches and not is_owner(user) and usage.used(EVERYONE, "search") >= limits.searches:
+            raise HTTPException(429, SEARCHES_USED_UP)
+
     def get_chat_or_404(chat_id, user):
         chat = store.get(chat_id)
         if chat is None or chat.get("user_id") != user["id"]:  # someone else's chat looks the same as no chat
@@ -178,8 +210,9 @@ def create_app(services: AppServices | None = None) -> FastAPI:
             raise HTTPException(400, "Upload at least one document to this chat first.")
         return services.graph(usecase, model, ask_before_search=ask_before_search, chat_id=chat["id"])
 
-    def chat_config(chat):
-        return {"configurable": {"thread_id": chat["id"], "instructions": chat.get("instructions") or ""}}
+    def chat_config(chat, user):
+        configurable = {"thread_id": chat["id"], "instructions": chat.get("instructions") or ""}
+        return {"configurable": {**configurable, "unlimited": is_owner(user)}}
 
     def lock_chat(chat_id):
         token = chat_locks.acquire(chat_id)
@@ -259,8 +292,12 @@ def create_app(services: AppServices | None = None) -> FastAPI:
         if not first and not settings.ALLOW_SIGNUP:
             raise HTTPException(403, "Sign-up is closed.")
         try:
+            if not first and not usage.take(EVERYONE, "signups", limits.signups):
+                raise HTTPException(429, "Too many new accounts today. Try again tomorrow.")
             user = auth.create_user(body.username, body.email, body.password)
         except ValueError as error:
+            if not first:
+                usage.give_back(EVERYONE, "signups")
             raise HTTPException(400, str(error)) from error
         if first:  # chats from before accounts existed belong to the first account
             store.claim_unowned(user["id"])
@@ -292,6 +329,25 @@ def create_app(services: AppServices | None = None) -> FastAPI:
             "upload_types": [f".{ext}" for ext in SUPPORTED_EXTENSIONS],
             "keys": {"openai": bool(services.openai_key()), "tavily": bool(services.tavily_key())},
             "news_default_topic": DEFAULT_NEWS_TOPIC,
+        }
+
+    @app.get("/api/usage")
+    def get_usage(user: User):
+        """What this account may still do today. A null limit means no limit."""
+        owner = is_owner(user)
+        items = {}
+        for kind in MEMBER_KINDS:
+            limit = None if owner else getattr(limits, kind) or None
+            used = usage.used(user["id"], kind)
+            items[kind] = {"limit": limit, "left": None if limit is None else max(limit - used, 0)}
+        searches_left = None
+        if limits.searches and not owner:
+            searches_left = max(limits.searches - usage.used(EVERYONE, "search"), 0)
+        return {
+            "owner": owner,
+            "items": items,
+            "searches_left": searches_left,
+            "message_chars": None if owner else limits.message_chars or None,
         }
 
     # ---------- chats ----------
@@ -337,13 +393,18 @@ def create_app(services: AppServices | None = None) -> FastAPI:
     @app.post("/api/chats/{chat_id}/messages")
     def send_message(chat_id: str, body: SendMessage, user: User):
         chat = get_chat_or_404(chat_id, user)
+        if limits.message_chars and len(body.content) > limits.message_chars and not is_owner(user):
+            raise HTTPException(413, f"Your message is too long. The most allowed is {limits.message_chars:,} characters.")
         model = pick_model(body.model or chat["model"])
         graph = chat_graph(chat, model, body.ask_before_search)
-        config = chat_config(chat)
+        config = chat_config(chat, user)
         release = lock_chat(chat_id)
         try:
             if pending_interrupt(graph, config) is not None:
                 raise HTTPException(409, "Answer the pending approval first.")
+            if chat["mode"] == "web":
+                require_searches_left(user)
+            spend(user, chat["mode"])
             first_message = chat["title"] == DEFAULT_TITLE
             provisional_title = body.content[:60]
             store.update(chat_id, model=model, **({"title": provisional_title} if first_message else {}))
@@ -369,7 +430,7 @@ def create_app(services: AppServices | None = None) -> FastAPI:
         chat = get_chat_or_404(chat_id, user)
         model = pick_model(body.model or chat["model"])
         graph = chat_graph(chat, model, body.ask_before_search)
-        config = chat_config(chat)
+        config = chat_config(chat, user)
         release = lock_chat(chat_id)
         try:
             if pending_interrupt(graph, config) is None:
@@ -392,27 +453,35 @@ def create_app(services: AppServices | None = None) -> FastAPI:
         require_keys("Chat with Docs")
         if len(files) > MAX_UPLOAD_FILES:
             raise HTTPException(400, f"Upload at most {MAX_UPLOAD_FILES} files at a time.")
+        owner = is_owner(user)
+        max_mb = MAX_UPLOAD_MB if owner else limits.upload_mb or MAX_UPLOAD_MB
         payload = []
         for upload in files:
             name = upload.filename or "document"
             if not name.lower().endswith(tuple(f".{ext}" for ext in SUPPORTED_EXTENSIONS)):
                 raise HTTPException(400, f"Unsupported file type: {name}")
-            payload.append((name, read_limited(upload, name)))
+            payload.append((name, read_limited(upload, name, max_mb)))
+        spend(user, "uploads", len(payload))
+        added = False
         try:
-            names, chunks = services.add_documents(chat_id, payload)
+            names, chunks = services.add_documents(chat_id, payload, max_pages=0 if owner else limits.upload_pages)
+            added = True
         except ValueError as error:
             raise HTTPException(400, str(error)) from error
+        finally:
+            if not added:  # a file that was refused doesn't count
+                usage.give_back(user["id"], "uploads", len(payload))
         store.update(chat_id)
         return {"documents": names, "chunks": chunks}
 
-    def read_limited(upload, name):
-        """Read an uploaded file, refusing it as soon as it passes MAX_UPLOAD_MB."""
-        limit = MAX_UPLOAD_MB * 1024 * 1024
+    def read_limited(upload, name, max_mb):
+        """Read an uploaded file, refusing it as soon as it passes max_mb."""
+        limit = max_mb * 1024 * 1024
         data = bytearray()
         while chunk := upload.file.read(UPLOAD_READ_CHUNK):
             data += chunk
             if len(data) > limit:
-                raise HTTPException(413, f"{name} is larger than {MAX_UPLOAD_MB} MB.")
+                raise HTTPException(413, f"{name} is larger than {max_mb} MB.")
         return bytes(data)
 
     @app.delete("/api/chats/{chat_id}/documents/{name}")
@@ -452,14 +521,21 @@ def create_app(services: AppServices | None = None) -> FastAPI:
         }
 
     @app.post("/api/news/runs")
-    def start_news(body: StartNews):
+    def start_news(body: StartNews, user: User):
         frequency = body.frequency.lower()
         check_frequency(frequency)
         require_keys(settings.NEWS_USECASE)
         model = pick_model(body.model)
-        graph = services.graph(settings.NEWS_USECASE, model, review_news=body.review)
+        owner = is_owner(user)
+        # Saved news is shared by everyone, so only the owner's runs are saved.
+        graph = services.graph(settings.NEWS_USECASE, model, review_news=body.review or not owner)
+        require_searches_left(user)
+        spend(user, "news")
+        if not take_search({"configurable": {"unlimited": owner}}):
+            usage.give_back(user["id"], "news")
+            raise HTTPException(429, SEARCHES_USED_UP)
         run_id = f"{NEWS_RUN_PREFIX}{uuid.uuid4()}"
-        config = {"configurable": {"thread_id": run_id}}
+        config = {"configurable": {"thread_id": run_id, "unlimited": owner}}
         graph_input = {"messages": [HumanMessage(content=frequency)], "frequency": frequency, "topic": body.topic or ""}
 
         def events():
@@ -467,6 +543,9 @@ def create_app(services: AppServices | None = None) -> FastAPI:
             paused = False
             try:
                 for event, data in run_events(graph, graph_input, config, nodes={"summarize_news"}):
+                    if event == "interrupt" and not owner:  # show the draft; there is nothing to save
+                        yield "preview", {"summary": data["summary"]}
+                        return
                     paused = paused or event == "interrupt"
                     yield event, data
                 if not paused:
@@ -479,9 +558,11 @@ def create_app(services: AppServices | None = None) -> FastAPI:
         return stream(events())
 
     @app.post("/api/news/runs/{run_id}/resume")
-    def resume_news(run_id: str, body: ResumeNews):
+    def resume_news(run_id: str, body: ResumeNews, user: User):
         if body.action not in ("save", "discard"):
             raise HTTPException(400, "action must be 'save' or 'discard'")
+        if not is_owner(user):
+            raise HTTPException(403, OWNER_SAVES_NEWS)
         require_keys(settings.NEWS_USECASE)
         graph = services.graph(settings.NEWS_USECASE, pick_model(body.model), review_news=True)
         config = {"configurable": {"thread_id": run_id}}

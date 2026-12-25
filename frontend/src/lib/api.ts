@@ -43,6 +43,17 @@ export interface Config {
   news_default_topic: string
 }
 
+export type UsageKind = 'chat' | 'web' | 'docs' | 'uploads' | 'news'
+
+/** What this account may still do today. A null limit means no limit. */
+export interface Allowance {
+  owner: boolean
+  items: Record<UsageKind, { limit: number | null; left: number | null }>
+  /** Web searches left for the whole app (shared by everyone). */
+  searches_left: number | null
+  message_chars: number | null
+}
+
 export interface Source {
   title: string
   url: string
@@ -137,6 +148,7 @@ export const api = {
   logout: () => request<void>('/api/auth/logout', { method: 'POST' }),
   config: () => request<Config>('/api/config'),
   chats: () => request<Chat[]>('/api/chats'),
+  allowance: () => request<Allowance>('/api/usage'),
   createChat: (mode: Mode, model: string, instructions = '') =>
     request<Chat>('/api/chats', json('POST', { mode, model, instructions })),
   updateChat: (id: string, fields: Partial<Pick<Chat, 'title' | 'mode' | 'model' | 'instructions'>>) =>

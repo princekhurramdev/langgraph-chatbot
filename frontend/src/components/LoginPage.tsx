@@ -22,6 +22,7 @@ import {
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { useTheme } from '../hooks/useTheme'
 import { api, type User } from '../lib/api'
+import { copyText } from '../lib/clipboard'
 import { OrbLogo } from './OrbLogo'
 
 const MIN_PASSWORD = 8
@@ -69,15 +70,15 @@ export function LoginPage({ onSignedIn }: { onSignedIn: (user: User) => void }) 
         <section className="hidden animate-fade-up lg:block">
           <span className="inline-flex items-center gap-2 rounded-full border border-line bg-surface/60 px-3 py-1 text-xs text-muted backdrop-blur">
             <ShieldCheck className="size-3.5 text-accent" />
-            Runs on your computer · Private
+            Your own account and chats
           </span>
           <h1 className="mt-6 max-w-xl text-5xl leading-[1.08] font-semibold tracking-tight">
             Your AI workspace,
             <br />
-            <span className="login-gradient-text">on your own machine.</span>
+            <span className="login-gradient-text">all in one place.</span>
           </h1>
           <p className="mt-5 max-w-md text-[17px] leading-relaxed text-muted">
-            Chat, search the web, ask your documents and keep up with AI news. Your chats and files never leave this computer.
+            Chat, search the web, ask your documents and keep up with AI news. Your messages and files are sent to OpenAI to write the answers.
           </p>
           <div className="mt-10 grid max-w-xl grid-cols-2 gap-3">
             {FEATURES.map(({ icon: Icon, title, text }) => (
@@ -116,7 +117,7 @@ export function LoginPage({ onSignedIn }: { onSignedIn: (user: User) => void }) 
             {!(mode === 'register' && firstRun) && (
               <p className="mt-6 text-center text-sm text-muted">
                 {mode === 'login' ? "Don't have an account? " : 'Already have an account? '}
-                <button type="button" onClick={() => setMode(mode === 'login' ? 'register' : 'login')} className="font-medium text-accent hover:underline">
+                <button type="button" onClick={() => setMode(mode === 'login' ? 'register' : 'login')} className="font-medium text-accent hover:underline pointer-coarse:py-2">
                   {mode === 'login' ? 'Create one' : 'Sign in'}
                 </button>
               </p>
@@ -124,7 +125,7 @@ export function LoginPage({ onSignedIn }: { onSignedIn: (user: User) => void }) 
           </div>
           <p className="mt-5 flex items-center justify-center gap-1.5 text-xs text-faint">
             <Lock className="size-3" />
-            Accounts and chats are stored only on this computer.
+            Accounts and chats are stored on this app's server.
           </p>
         </section>
       </main>
@@ -173,7 +174,7 @@ function LoginForm({ onSignedIn, onForgot }: { onSignedIn: (user: User) => void;
           <input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} className="size-4 accent-accent" />
           Remember me
         </label>
-        <button type="button" onClick={onForgot} className="text-accent hover:underline">
+        <button type="button" onClick={onForgot} className="text-accent hover:underline pointer-coarse:py-2">
           Forgot Password?
         </button>
       </div>
@@ -270,7 +271,7 @@ function PasswordField(props: { label: string; value: string; onChange: (value: 
         <button
           type="button"
           onClick={() => setVisible(!visible)}
-          className="-mr-1 rounded-md p-1 text-faint transition-colors hover:text-fg"
+          className="-mr-1 rounded-md p-1 pointer-coarse:-mr-3 pointer-coarse:p-3 text-faint transition-colors hover:text-fg"
           aria-label={visible ? 'Hide password' : 'Show password'}
           title={visible ? 'Hide password' : 'Show password'}
         >
@@ -324,7 +325,7 @@ function ForgotPasswordDialog({ onClose }: { onClose: () => void }) {
   }, [onClose])
 
   const copy = async () => {
-    await navigator.clipboard.writeText(RESET_COMMAND)
+    if (!(await copyText(RESET_COMMAND))) return
     setCopied(true)
     setTimeout(() => setCopied(false), 1500)
   }
@@ -332,15 +333,15 @@ function ForgotPasswordDialog({ onClose }: { onClose: () => void }) {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={onClose} />
-      <div role="dialog" aria-modal="true" aria-labelledby="forgot-title" className="glass-card relative w-full max-w-md animate-fade-up rounded-3xl p-7">
-        <button type="button" onClick={onClose} aria-label="Close" className="absolute top-4 right-4 rounded-md p-1.5 text-muted hover:text-fg">
+      <div role="dialog" aria-modal="true" aria-labelledby="forgot-title" className="glass-card relative max-h-full w-full max-w-md animate-fade-up overflow-y-auto rounded-3xl p-7">
+        <button type="button" onClick={onClose} aria-label="Close" className="absolute top-4 right-4 rounded-md p-1.5 pointer-coarse:p-3 text-muted hover:text-fg">
           <X className="size-4" />
         </button>
         <h3 id="forgot-title" className="text-lg font-semibold">
           Reset your password
         </h3>
         <p className="mt-2 text-sm leading-relaxed text-muted">
-          Accounts live only on this computer, so there is no reset email. Open PowerShell in the project folder and run:
+          Accounts are stored on this app's server, and there is no reset email. Open PowerShell in the project folder and run:
         </p>
         <div className="mt-4 flex items-center justify-between gap-3 rounded-xl border border-line bg-surface px-4 py-3 font-mono text-sm">
           <code>{RESET_COMMAND}</code>

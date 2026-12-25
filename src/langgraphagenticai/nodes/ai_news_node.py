@@ -1,11 +1,14 @@
 import re
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date
+from email.utils import parsedate_to_datetime
 from html import unescape
 from pathlib import Path
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 import httpx
 from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END
 from langgraph.types import Command, interrupt
 
@@ -18,6 +21,22 @@ DEFAULT_NEWS_TOPIC = "Top Artificial Intelligence (AI) technology news Pakistan 
 MAX_TOPIC_LENGTH = 200
 TIME_RANGE_MAP = {"daily": "d", "weekly": "w", "monthly": "m", "year": "y"}
 DAYS_MAP = {"daily": 1, "weekly": 7, "monthly": 30, "year": 366}
+MIN_STORIES = 8  # a digest shows at least this many stories, when the search finds that many
+CANDIDATES_WANTED = 12  # search further if there are fewer articles than this (some get merged or skipped)
+MAX_ARTICLES = 15
+NEWS_SITES = [
+    "techcrunch.com", "theverge.com", "venturebeat.com", "arstechnica.com", "wired.com", "technologyreview.com",
+    "artificialintelligence-news.com", "the-decoder.com", "siliconangle.com", "zdnet.com", "engadget.com",
+    "reuters.com", "apnews.com", "bbc.com", "cnbc.com", "theguardian.com", "aljazeera.com",
+    "dawn.com", "tribune.com.pk", "thenews.com.pk", "brecorder.com", "propakistani.pk", "techjuice.pk",
+]
+SOCIAL_SITES = [
+    "facebook.com", "instagram.com", "x.com", "twitter.com", "youtube.com", "tiktok.com", "linkedin.com",
+    "reddit.com", "pinterest.com",
+]
+LIST_PAGE_PARTS = {"category", "categories", "tag", "tags", "topic", "topics", "hub", "page"}
+# used for the default topic only, to leave out stories that merely turned up beside AI news
+ABOUT_AI = re.compile(r"\b(AI|A\.I\.|(?i:artificial intelligence|machine learning|chatbots?|OpenAI|Anthropic|DeepMind))\b")
 NO_NEWS_SUMMARY = "_No AI news articles were found for this time frame. Try a wider window._"
 
 IMAGE_META = re.compile(
@@ -85,6 +104,7 @@ Rules:
   text is short, still write the summary from what it says (at least 3 sentences).
 - Only skip pages that are just a list of headlines with no story of their own, and merge
   articles that report the same story into one entry (keep one link).
+- Write at least 8 stories when there are 8 or more articles.
 
 Use exactly this format:
 
@@ -102,31 +122,111 @@ Summary of 3 to 5 sentences.
 ])
 
 
+def is_article(url: str) -> bool:
+    """False for home, section, tag and listing pages, which carry headlines but no single story."""
+    parts = [part for part in urlparse(url).path.lower().split("/") if part]
+    if not parts or LIST_PAGE_PARTS & set(parts[:-1]):
+        return False
+    # an article's address has a headline-like part ("a-new-model-launches") or says it is an article
+    return "articles" in parts or any(len(re.split(r"[-_]", part)) >= 4 for part in parts)
+
+
+def publication_date(item: dict) -> str:
+    value = item.get("published_date") or ""
+    try:
+        return parsedate_to_datetime(value).date().isoformat()
+    except (TypeError, ValueError):
+        return value[:10] if re.match(r"\d{4}-\d{2}-\d{2}", value) else date.today().isoformat()
+
+
+def plain_story(item: dict) -> str:
+    """A story written without the model, from the search result itself."""
+    title = " ".join((item.get("title") or "Untitled").split())
+    text = " ".join((item.get("content") or item.get("raw_content") or "").split())
+    text = re.sub(r"[#*\[\]!<>]", "", text)
+    if len(text) > 400:
+        text = text[:400].rsplit(" ", 1)[0] + "…"
+    url = item.get("url", "")
+    lines = [f"### {publication_date(item)}", f"#### {title}"]
+    if item.get("image"):
+        lines.append(f"![{title.replace(']', '')}]({item['image']})")
+    lines += [text, f"[Read more · {urlparse(url).netloc.removeprefix('www.')}]({url})"]
+    return "\n\n".join(lines)
+
+
+def count_stories(summary: str) -> int:
+    return len(re.findall(r"^#### ", summary, re.MULTILINE))
+
+
+def group_by_date(*digests: str) -> str:
+    """Join digests so that each date heading appears once, latest first."""
+    intro, days = [], {}
+    for digest in digests:
+        head, *sections = re.split(r"^### ", digest, flags=re.MULTILINE)
+        if head.strip():
+            intro.append(head.strip())
+        for section in sections:
+            day, _, body = section.partition("\n")
+            days.setdefault(day.strip(), []).append(body.strip())
+    dated = [f"### {day}\n\n" + "\n\n".join(days[day]) for day in sorted(days, reverse=True)]
+    return "\n\n".join(intro + dated)
+
+
 class AINewsNode:
     """Fetch -> summarize -> (review) -> save, with all data kept in NewsState."""
 
-    def __init__(self, llm, tavily_client, output_dir=AINEWS_DIR):
+    def __init__(self, llm, tavily_client, output_dir=AINEWS_DIR, take_search=None):
         self.llm = llm
         self.tavily = tavily_client
         self.output_dir = Path(output_dir)
+        self.take_search = take_search  # None = searches are not limited
 
-    def fetch_news(self, state: NewsState) -> dict:
+    def _search(self, topic: str, frequency: str, **options) -> list[dict]:
+        response = self.tavily.search(
+            query=topic,
+            topic="news",
+            search_depth="basic",
+            time_range=TIME_RANGE_MAP[frequency],
+            days=DAYS_MAP[frequency],
+            max_results=20,
+            include_raw_content="text",  # page text, so each summary can run to several sentences
+            **options,
+        )
+        return response.get("results", [])
+
+    def find_articles(self, topic: str, frequency: str, config: RunnableConfig) -> list[dict]:
+        """Trusted news sites first; if that finds too few, look further. Each search costs 1 credit."""
+        attempts = [
+            (frequency, {"include_domains": NEWS_SITES}),
+            # a day can be thin, so the daily digest then takes the rest from the past week
+            ("weekly" if frequency == "daily" else frequency, {"include_domains": NEWS_SITES}),
+            ("weekly" if frequency == "daily" else frequency, {"exclude_domains": SOCIAL_SITES}),
+        ]
+        if frequency != "daily":
+            del attempts[1]  # it would repeat the first search
+        found: dict[str, dict] = {}
+        for number, (window, options) in enumerate(attempts):
+            if len(found) >= CANDIDATES_WANTED:
+                break
+            # the run's first search was counted when it started
+            if number and self.take_search and not self.take_search(config):
+                break
+            for item in self._search(topic, window, **options):
+                headline = f"{item.get('title', '')} {item.get('content', '')}"
+                if topic == DEFAULT_NEWS_TOPIC and not ABOUT_AI.search(headline):
+                    continue
+                if is_article(item.get("url", "")):
+                    found.setdefault(item["url"], item)
+        return list(found.values())[:MAX_ARTICLES]
+
+    def fetch_news(self, state: NewsState, config: RunnableConfig) -> dict:
         """Fetch AI news for the requested frequency (daily/weekly/monthly)."""
         frequency = (state.get("frequency") or state["messages"][-1].content).strip().lower()
         if frequency not in TIME_RANGE_MAP:
             raise ValueError(f"Unknown news frequency: {frequency!r}")
 
         topic = news_topic(state)
-        response = self.tavily.search(
-            query=topic,
-            topic="news",
-            time_range=TIME_RANGE_MAP[frequency],
-            include_answer="advanced",
-            max_results=20,
-            days=DAYS_MAP[frequency],
-            include_raw_content="text",  # page text, so each summary can run to several sentences
-        )
-        results = response.get("results", [])
+        results = self.find_articles(topic, frequency, config)
         # Look up each article's preview picture, several at a time.
         with ThreadPoolExecutor(max_workers=8) as pool:
             images = list(pool.map(lambda item: find_article_image(item.get("url", "")), results))
@@ -149,9 +249,25 @@ class AINewsNode:
                 f"Text: {text[:ARTICLE_TEXT_LIMIT]}"
             )
 
-        articles_str = "\n\n---\n\n".join(describe(item) for item in news_items)
-        response = self.llm.invoke(SUMMARY_PROMPT.format_messages(articles=articles_str))
-        return {"summary": message_text(response)}
+        def write(items):
+            articles_str = "\n\n---\n\n".join(describe(item) for item in items)
+            return message_text(self.llm.invoke(SUMMARY_PROMPT.format_messages(articles=articles_str)))
+
+        summary = write(news_items)
+        if len(news_items) < MIN_STORIES or count_stories(summary) >= MIN_STORIES:
+            return {"summary": summary}
+
+        # The model skipped or merged too many: ask for the rest, then fill any gap without it.
+        def unused(text):
+            return [item for item in news_items if item.get("url", "") not in text]
+
+        extra = write(unused(summary)[: MIN_STORIES - count_stories(summary)])
+        if count_stories(extra):
+            summary = group_by_date(summary, extra)
+        missing = MIN_STORIES - count_stories(summary)
+        if missing > 0:
+            summary = group_by_date(summary, *(plain_story(item) for item in unused(summary)[:missing]))
+        return {"summary": summary}
 
     def review_summary(self, state: NewsState) -> Command:
         """
